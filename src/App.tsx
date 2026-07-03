@@ -696,59 +696,63 @@ export default function App() {
     }
   };
 
-const handlePaymentAndGenerate = async () => {
-  if (!validateStep(0) || !validateStep(2)) {
-    setActiveStep(0);
-    return;
-  }
+  const handlePaymentAndGenerate = async () => {
+    if (!validateStep(0) || !validateStep(2)) {
+      setActiveStep(0);
+      return;
+    }
 
-  setIsGenerating(true);
-  setGeneratorStages('Opening payment...');
+    // Check if returning from successful payment
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.get('payment') === 'success') {
+      setPaymentStatus('paid');
+      setPaymentRef(urlParams.get('ref') || '');
+      window.history.replaceState({}, '', window.location.pathname);
+      handleGenerateLetters();
+      return;
+    }
 
-  try {
+    // Determine price
     const isTanzania = targetCountry === 'Tanzania';
     const amount = isTanzania ? 1000 : 0.5;
     const currency = isTanzania ? 'TZS' : 'USD';
+    const description = `Application Letter - ${jobInfo.jobTitle} at ${jobInfo.companyName}`;
 
-    const response = await fetch('/api/pesapal-submit', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        amount: amount,
-        currency: currency,
-        phone: personalInfo.phone || '255000000000',
-        email: personalInfo.email || 'test@test.com',
-      }),
-    });
+    setIsGenerating(true);
+    setGeneratorStages('Redirecting to secure payment...');
 
-    const result = await response.json();
+    try {
+      const response = await fetch('/api/pesapal-submit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          amount,
+          currency,
+          description,
+          email: personalInfo.email,
+          phone: personalInfo.phone,
+          country: targetCountry,
+        }),
+      });
 
-    // Show the raw response for debugging
-    alert('PesaPal Response: ' + JSON.stringify(result));
+      if (!response.ok) {
+        const err = await response.json();
+        throw new Error(err.details || 'Payment initiation failed');
+      }
 
-    if (result.response && result.response.startsWith('http')) {
-      // It's a URL - redirect to it
-      window.location.href = result.response;
-      return;
+      const data = await response.json();
+      
+      // Save state before redirect
+      localStorage.setItem('jr_pending_payment', 'true');
+      
+      // Redirect to PesaPal
+      window.location.href = data.redirect_url;
+
+    } catch (err: any) {
+      setIsGenerating(false);
+      toastError('Payment Error: ' + err.message);
     }
-
-    if (result.iframe_url && result.iframe_url.startsWith('http')) {
-      window.location.href = result.iframe_url;
-      return;
-    }
-
-    alert('No valid URL in response: ' + JSON.stringify(result));
-    setIsGenerating(false);
-
-  } catch (err: any) {
-    alert('Failed: ' + err.message);
-    setIsGenerating(false);
-  }
-};
-
-    
-
-
+  };
 
   const handleGenerateLetters = async () => {
     if (!validateStep(0) || !validateStep(2)) {
