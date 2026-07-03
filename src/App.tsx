@@ -251,11 +251,6 @@ export default function App() {
     signatureImage: ''
   });
 
-  // Personal address structured fields
-  const [personalPOBox, setPersonalPOBox] = useState<string>('');
-  const [personalCity, setPersonalCity] = useState<string>('');
-  const [personalRegion, setPersonalRegion] = useState<string>('');
-
   const [professionalInfo, setProfessionalInfo] = useState<ProfessionalInfo>({
     highestEducation: 'Bachelor\'s Degree',
     yearsOfExperience: '3',
@@ -271,12 +266,6 @@ export default function App() {
     jobUrl: ''
   });
 
-  // Company address structured fields
-  const [companyPOBox, setCompanyPOBox] = useState<string>('');
-  const [companyDistrict, setCompanyDistrict] = useState<string>('');
-  const [companyRegion, setCompanyRegion] = useState<string>('');
-  const [companyCountry, setCompanyCountry] = useState<string>('Tanzania');
-
   const [targetCountry, setTargetCountry] = useState<TargetCountry>('Tanzania');
   const [targetLanguage, setTargetLanguage] = useState<'English' | 'Swahili'>('English');
 
@@ -287,6 +276,9 @@ export default function App() {
   const [urlFetchError, setUrlFetchError] = useState<string>('');
 
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+
+  const [simulatedJobs, setSimulatedJobs] = useState<JobInfo[]>([]);
+  const [selectedSimulatedJobIndex, setSelectedSimulatedJobIndex] = useState<number | null>(null);
 
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [generatorStages, setGeneratorStages] = useState<string>('');
@@ -315,56 +307,21 @@ export default function App() {
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Auto-save ALL form data to localStorage
-  useEffect(() => {
-    const formData = {
-      personalInfo,
-      personalPOBox,
-      personalCity,
-      personalRegion,
-      professionalInfo,
-      jobInfo,
-      companyPOBox,
-      companyDistrict,
-      companyRegion,
-      companyCountry,
-      targetCountry,
-      targetLanguage,
-      layoutConfig,
-    };
-    localStorage.setItem('jr_all_form_data', JSON.stringify(formData));
-  }, [
-    personalInfo, personalPOBox, personalCity, personalRegion,
-    professionalInfo, jobInfo, companyPOBox, companyDistrict,
-    companyRegion, companyCountry, targetCountry, targetLanguage, layoutConfig
-  ]);
-
   // Load baseline values from localStorage and cloud
   useEffect(() => {
-    // Restore all form data
-    const savedFormData = localStorage.getItem('jr_all_form_data');
-    if (savedFormData) {
+    const savedPersonalInfo = localStorage.getItem('jr_personal_info');
+    if (savedPersonalInfo) {
       try {
-        const data = JSON.parse(savedFormData);
-        if (data.personalInfo) setPersonalInfo(data.personalInfo);
-        if (data.personalPOBox) setPersonalPOBox(data.personalPOBox);
-        if (data.personalCity) setPersonalCity(data.personalCity);
-        if (data.personalRegion) setPersonalRegion(data.personalRegion);
-        if (data.professionalInfo) setProfessionalInfo(data.professionalInfo);
-        if (data.jobInfo) setJobInfo(data.jobInfo);
-        if (data.companyPOBox) setCompanyPOBox(data.companyPOBox);
-        if (data.companyDistrict) setCompanyDistrict(data.companyDistrict);
-        if (data.companyRegion) setCompanyRegion(data.companyRegion);
-        if (data.companyCountry) setCompanyCountry(data.companyCountry);
-        if (data.targetCountry) setTargetCountry(data.targetCountry);
-        if (data.targetLanguage) setTargetLanguage(data.targetLanguage);
-        if (data.layoutConfig) setLayoutConfig(data.layoutConfig);
+        const info = JSON.parse(savedPersonalInfo);
+        setPersonalInfo(info);
+        if (info.email) {
+          fetchLetterHistory(info.email);
+        }
       } catch (e) {
-        console.error("Failed to restore form data");
+        console.error("Failed to parse personal info");
       }
     }
 
-    // Restore letter history
     const savedHistory = localStorage.getItem('jr_letters_history');
     if (savedHistory) {
       try {
@@ -374,16 +331,7 @@ export default function App() {
       }
     }
 
-    // Load cloud history
-    const savedInfo = localStorage.getItem('jr_all_form_data');
-    if (savedInfo) {
-      try {
-        const data = JSON.parse(savedInfo);
-        if (data.personalInfo?.email) {
-          fetchLetterHistory(data.personalInfo.email);
-        }
-      } catch (e) {}
-    }
+    fetchSimulatedJobs();
   }, []);
 
   const activeStandard = generatedResult?.regionalStandard || getRegionalStandard(generatedResult?.request?.targetCountry || targetCountry);
@@ -391,6 +339,18 @@ export default function App() {
   const savePersonalInfoLocally = (info: PersonalInfo) => {
     setPersonalInfo(info);
     localStorage.setItem('jr_personal_info', JSON.stringify(info));
+  };
+
+  const fetchSimulatedJobs = async () => {
+    try {
+      const res = await fetch('/api/simulate-jobs');
+      if (res.ok) {
+        const data = await res.json();
+        setSimulatedJobs(data.jobs || []);
+      }
+    } catch (err) {
+      console.error('Failed to fetch simulated jobs', err);
+    }
   };
 
   const fetchLetterHistory = async (email: string) => {
@@ -497,6 +457,34 @@ export default function App() {
     }
   };
 
+  const handleJobPrefillSimulate = (index: number) => {
+    const targetJob = simulatedJobs[index];
+    if (targetJob) {
+      setJobInfo({
+        jobTitle: targetJob.jobTitle,
+        companyName: targetJob.companyName,
+        companyAddress: targetJob.companyAddress || '',
+        jobDescription: targetJob.jobDescription,
+        jobUrl: targetJob.jobUrl || ''
+      });
+      setSelectedSimulatedJobIndex(index);
+      
+      if (targetJob.companyAddress?.includes('Kenya')) {
+        setTargetCountry('Kenya');
+      } else {
+        setTargetCountry('Tanzania');
+      }
+
+      const tempErrors = { ...formErrors };
+      delete tempErrors.jobTitle;
+      delete tempErrors.companyName;
+      delete tempErrors.jobDescription;
+      setFormErrors(tempErrors);
+
+      toastSuccess('Job loaded successfully from JobsReport API!');
+    }
+  };
+
   const toastSuccess = (msg: string) => {
     const notification = document.createElement('div');
     notification.className = "fixed bottom-5 right-5 z-50 bg-green-600 text-white px-4 py-3 rounded-lg shadow-xl font-medium transition-all duration-300 flex items-center space-x-2 animate-bounce";
@@ -575,9 +563,7 @@ export default function App() {
         errors.email = 'Invalid email address format';
       }
       if (!personalInfo.phone.trim()) errors.phone = 'Phone number is required';
-      if (!personalPOBox.trim()) errors.poBox = 'P.O. Box number is required';
-      if (!personalCity.trim()) errors.city = 'City is required';
-      if (!personalRegion.trim()) errors.region = 'Region is required';
+      if (!personalInfo.address.trim()) errors.address = 'Physical address is required';
     }
 
     if (step === 2) {
@@ -650,7 +636,7 @@ export default function App() {
   };
 
   const handleGenerateLetters = async () => {
-    if (!validateStep(0) || !validateStep(2)) {
+    if (!validateStep(0) || !validateStep(1) || !validateStep(2)) {
       setActiveStep(0);
       return;
     }
@@ -674,48 +660,13 @@ export default function App() {
     });
 
     try {
-      // Build full address from structured fields
-      const fullPersonalAddress = [
-        `P.O. Box ${personalPOBox}`,
-        personalCity,
-        personalRegion,
-      ].filter(Boolean).join(', ');
-
-      // Filter education - don't show Standard 7, Form 4, Form 6, High School
-      const lowEducation = ['standard 7', 'standard seven', 'form 4', 'form four', 
-        'form 6', 'form six', 'high school', 'high-school', 'secondary', 'o-level', 'a-level'];
-
-      const educationToShow = lowEducation.some(term => 
-        professionalInfo.highestEducation.toLowerCase().includes(term)
-      ) ? '' : professionalInfo.highestEducation;
-
-      // Build company address from structured fields
-      const structuredCompanyAddress = [
-        companyPOBox ? `P.O. Box ${companyPOBox}` : '',
-        companyDistrict,
-        companyRegion,
-        companyCountry,
-      ].filter(Boolean).join(', ');
-
-      // Use structured address if available, otherwise fallback to jobInfo.companyAddress
-      const finalCompanyAddress = structuredCompanyAddress || jobInfo.companyAddress;
-
       const response = await fetch('/api/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          personalInfo: {
-            ...personalInfo,
-            address: fullPersonalAddress, // Override with structured address
-          },
-          professionalInfo: {
-            ...professionalInfo,
-            highestEducation: educationToShow, // Filtered education
-          },
-          jobInfo: {
-            ...jobInfo,
-            companyAddress: finalCompanyAddress, // Use structured address
-          },
+          personalInfo,
+          professionalInfo,
+          jobInfo,
           targetCountry,
           targetLanguage
         })
@@ -906,16 +857,16 @@ export default function App() {
   const getMarginStyle = () => {
     switch (layoutConfig.marginSize) {
       case 'compact': return 'py-8 px-10';
-      case 'wide': return 'py-14 px-18';
+      case 'wide': return 'py-12 px-16';
       default: return 'py-10 px-14';
     }
   };
 
   const getFontSizeStyle = () => {
     switch (layoutConfig.fontSize) {
-      case 'small': return 'text-[15px] leading-[1.5] text-slate-900 font-normal';
-      case 'large': return 'text-[17px] leading-[1.6] text-slate-900 font-normal';
-      default: return 'text-[14px] leading-[1.5] text-slate-900 font-normal';
+      case 'small': return 'text-[20px] leading-[1.8] text-slate-950 font-medium';
+      case 'large': return 'text-[24px] leading-[1.9] text-slate-950 font-medium';
+      default: return 'text-[22px] leading-[1.8] text-slate-950 font-medium';
     }
   };
 
@@ -976,6 +927,23 @@ export default function App() {
         </div>
       </header>
 
+      {simulatedJobs.length > 0 && activeStep < 4 && (
+        <div className="bg-white border-b border-slate-200 no-print px-6 py-2.5 text-center text-xs text-slate-650 flex flex-wrap items-center justify-center gap-2">
+          <span className="inline-flex items-center rounded bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-[#0B5ED7] border border-blue-100">
+            PARTNER INTEGRATION
+          </span>
+          <span className="font-medium">Premium hiring opportunities detected from regional boards. Prefill your letter in one click!</span>
+          {activeStep !== 2 && (
+            <button
+              onClick={() => { setActiveStep(2); }}
+              className="text-[#0B5ED7] font-bold hover:underline cursor-pointer ml-1"
+            >
+              View Jobs & Prefill
+            </button>
+          )}
+        </div>
+      )}
+
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8 flex flex-col no-print">
         
         {activeStep < 4 && (
@@ -1032,37 +1000,18 @@ export default function App() {
                 transition={{ duration: 0.25 }}
                 className="bg-white border border-slate-200 rounded-xl shadow-sm p-6 sm:p-10"
               >
-                {/* Header with advice */}
-                <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 mb-6">
-                  <div className="flex items-start space-x-2.5">
-                    <Info className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
-                    <div>
-                      <h3 className="text-xs font-extrabold text-amber-800 uppercase tracking-widest mb-1">
-                        Important — Fill All Fields Carefully
-                      </h3>
-                      <p className="text-[11px] text-amber-700 leading-relaxed">
-                        Your contact details will appear at the top of every application letter. 
-                        Missing or incorrect information may cause your application to be rejected by employers. 
-                        Double-check all fields before proceeding.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
                 <div className="border-b border-slate-100 pb-5 mb-6">
                   <h2 className="font-sans font-bold text-xl text-slate-800 flex items-center space-x-2">
                     <User className="w-5 h-5 text-[#0B5ED7]" />
                     <span>Personal Details</span>
                   </h2>
                   <p className="text-xs text-slate-500 mt-1">
-                    Your contact information forms the professional letterhead on all generated documents.
+                    Your contact information will form the elegant letterhead at the top of your custom applications.
                   </p>
                 </div>
 
-                {/* ─── NAME, PHONE, EMAIL ──────────────────────── */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-5 mb-8">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   
-                  {/* Full Name */}
                   <div className="flex flex-col">
                     <label className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-2 flex items-center space-x-1">
                       <span>Full Name</span>
@@ -1070,7 +1019,7 @@ export default function App() {
                     </label>
                     <input
                       type="text"
-                      className={`w-full px-3 py-2.5 bg-slate-50 border-2 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all ${
+                      className={`w-full px-3 py-2 bg-slate-50 border-2 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all ${
                         formErrors.fullName ? 'border-red-400' : 'border-slate-300'
                       }`}
                       placeholder="e.g. Jastin Beda"
@@ -1080,41 +1029,19 @@ export default function App() {
                         savePersonalInfoLocally(updated);
                         if (formErrors.fullName) setFormErrors(prev => ({ ...prev, fullName: '' }));
                       }}
+                      id="input-full-name"
                     />
                     {formErrors.fullName && <p className="text-xs font-medium text-red-500 mt-1.5">{formErrors.fullName}</p>}
                   </div>
 
-                  {/* Phone Number */}
                   <div className="flex flex-col">
-                    <label className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-2 flex items-center space-x-1">
-                      <span>Phone Number</span>
-                      <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      type="tel"
-                      className={`w-full px-3 py-2.5 bg-slate-50 border-2 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all ${
-                        formErrors.phone ? 'border-red-400' : 'border-slate-300'
-                      }`}
-                      placeholder="e.g. +255 712 345 678"
-                      value={personalInfo.phone}
-                      onChange={(e) => {
-                        const updated = { ...personalInfo, phone: e.target.value };
-                        savePersonalInfoLocally(updated);
-                        if (formErrors.phone) setFormErrors(prev => ({ ...prev, phone: '' }));
-                      }}
-                    />
-                    {formErrors.phone && <p className="text-xs font-medium text-red-500 mt-1.5">{formErrors.phone}</p>}
-                  </div>
-
-                  {/* Email Address */}
-                  <div className="flex flex-col md:col-span-2">
                     <label className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-2 flex items-center space-x-1">
                       <span>Email Address</span>
                       <span className="text-red-500">*</span>
                     </label>
                     <input
                       type="email"
-                      className={`w-full px-3 py-2.5 bg-slate-50 border-2 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all ${
+                      className={`w-full px-3 py-2 bg-slate-50 border-2 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all ${
                         formErrors.email ? 'border-red-400' : 'border-slate-300'
                       }`}
                       placeholder="e.g. jastin.beda@gmail.com"
@@ -1124,109 +1051,72 @@ export default function App() {
                         savePersonalInfoLocally(updated);
                         if (formErrors.email) setFormErrors(prev => ({ ...prev, email: '' }));
                       }}
+                      id="input-email"
                     />
                     {formErrors.email && <p className="text-xs font-medium text-red-500 mt-1.5">{formErrors.email}</p>}
                   </div>
-                </div>
 
-                {/* ─── ADDRESS SECTION ──────────────────────────── */}
-                <div className="border-t border-slate-100 pt-6 mb-6">
-                  <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-widest flex items-center space-x-2 mb-4">
-                    <MapPin className="w-4 h-4 text-[#0B5ED7]" />
-                    <span>Physical Address</span>
-                  </h3>
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    
-                    {/* P.O. Box - Numbers Only */}
-                    <div className="flex flex-col">
-                      <label className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-2 flex items-center space-x-1">
-                        <span>P.O. Box</span>
-                        <span className="text-red-500">*</span>
-                      </label>
-                      <div className="relative">
-                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-slate-400 font-medium pointer-events-none">
-                          P.O. Box
-                        </span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          className={`w-full pl-[72px] pr-3 py-2.5 bg-slate-50 border-2 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all ${
-                            formErrors.poBox ? 'border-red-400' : 'border-slate-300'
-                          }`}
-                          placeholder="e.g. 1414"
-                          value={personalPOBox}
-                          onChange={(e) => {
-                            const val = e.target.value.replace(/[^0-9]/g, '');
-                            setPersonalPOBox(val);
-                            if (formErrors.poBox) setFormErrors(prev => ({ ...prev, poBox: '' }));
-                          }}
-                        />
-                      </div>
-                      {formErrors.poBox && <p className="text-xs font-medium text-red-500 mt-1.5">{formErrors.poBox}</p>}
-                    </div>
-
-                    {/* City */}
-                    <div className="flex flex-col">
-                      <label className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-2 flex items-center space-x-1">
-                        <span>City / Town</span>
-                        <span className="text-red-500">*</span>
-                      </label>
-                      <input
-                        type="text"
-                        className={`w-full px-3 py-2.5 bg-slate-50 border-2 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all ${
-                          formErrors.city ? 'border-red-400' : 'border-slate-300'
-                        }`}
-                        placeholder="e.g. Bukoba"
-                        value={personalCity}
-                        onChange={(e) => {
-                          setPersonalCity(e.target.value);
-                          if (formErrors.city) setFormErrors(prev => ({ ...prev, city: '' }));
-                        }}
-                      />
-                      {formErrors.city && <p className="text-xs font-medium text-red-500 mt-1.5">{formErrors.city}</p>}
-                    </div>
-
-                    {/* Region */}
-                    <div className="flex flex-col">
-                      <label className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-2 flex items-center space-x-1">
-                        <span>Region</span>
-                        <span className="text-red-500">*</span>
-                      </label>
-                      <input
-                        type="text"
-                        className={`w-full px-3 py-2.5 bg-slate-50 border-2 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all ${
-                          formErrors.region ? 'border-red-400' : 'border-slate-300'
-                        }`}
-                        placeholder="e.g. Kagera"
-                        value={personalRegion}
-                        onChange={(e) => {
-                          setPersonalRegion(e.target.value);
-                          if (formErrors.region) setFormErrors(prev => ({ ...prev, region: '' }));
-                        }}
-                      />
-                      {formErrors.region && <p className="text-xs font-medium text-red-500 mt-1.5">{formErrors.region}</p>}
-                    </div>
+                  <div className="flex flex-col">
+                    <label className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-2 flex items-center space-x-1">
+                      <span>Phone Number</span>
+                      <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      className={`w-full px-3 py-2 bg-slate-50 border-2 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all ${
+                        formErrors.phone ? 'border-red-400' : 'border-slate-300'
+                      }`}
+                      placeholder="e.g. +255 712 345 678"
+                      value={personalInfo.phone}
+                      onChange={(e) => {
+                        const updated = { ...personalInfo, phone: e.target.value };
+                        savePersonalInfoLocally(updated);
+                        if (formErrors.phone) setFormErrors(prev => ({ ...prev, phone: '' }));
+                      }}
+                      id="input-phone"
+                    />
+                    {formErrors.phone && <p className="text-xs font-medium text-red-500 mt-1.5">{formErrors.phone}</p>}
                   </div>
+
+                  <div className="flex flex-col">
+                    <label className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-2 flex items-center space-x-1">
+                      <span>Physical Address / Location</span>
+                      <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      className={`w-full px-3 py-2 bg-slate-50 border-2 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all ${
+                        formErrors.address ? 'border-red-400' : 'border-slate-300'
+                      }`}
+                      placeholder="e.g. Mikocheni B, P.O. Box 45123, Dar es Salaam"
+                      value={personalInfo.address}
+                      onChange={(e) => {
+                        const updated = { ...personalInfo, address: e.target.value };
+                        savePersonalInfoLocally(updated);
+                        if (formErrors.address) setFormErrors(prev => ({ ...prev, address: '' }));
+                      }}
+                      id="input-address"
+                    />
+                    {formErrors.address && <p className="text-xs font-medium text-red-500 mt-1.5">{formErrors.address}</p>}
+                  </div>
+
                 </div>
 
-                {/* ─── SIGNATURE SECTION ────────────────────────── */}
-                <div className="border-t border-slate-100 pt-6">
+                <div className="border-t border-slate-100 pt-7 mt-8">
                   <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-widest flex items-center space-x-2 mb-4">
                     <PenTool className="w-4 h-4 text-[#198754]" />
-                    <span>Letter Signature (Optional)</span>
+                    <span>Letter Signature Placement (Optional)</span>
                   </h3>
                   
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                     
-                    {/* Signature Text */}
-                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-5">
+                    <div className="bg-slate-50 border border-slate-205 rounded-lg p-5">
                       <label className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-1.5 block">
-                        Signature Text
+                        Signature Text (Handwritten font replacement)
                       </label>
                       <input
                         type="text"
-                        className="w-full px-3 py-2.5 bg-white border-2 border-slate-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7]"
+                        className="w-full px-3 py-2 bg-white border-2 border-slate-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7]"
                         placeholder="e.g. J. Beda"
                         value={personalInfo.signatureText || ''}
                         onChange={(e) => {
@@ -1235,28 +1125,28 @@ export default function App() {
                         }}
                       />
                       {personalInfo.signatureText && (
-                        <div className="mt-3 bg-white p-3 rounded-md border border-slate-200 text-center">
-                          <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider block mb-1">Preview:</span>
-                          <span className="font-signature text-3xl text-blue-900 inline-block select-none">
+                        <div className="mt-3 bg-white p-3 rounded-md border border-slate-200 text-center flex flex-col items-center justify-center min-h-[70px]">
+                          <span className="text-[9px] text-slate-450 font-bold uppercase tracking-wider mb-1">Handdrawn Preview:</span>
+                          <span className="font-signature text-3xl text-blue-900 rotate-1 transform inline-block select-none py-1">
                             {personalInfo.signatureText}
                           </span>
                         </div>
                       )}
                     </div>
 
-                    {/* Upload Signature */}
-                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-5 flex flex-col justify-between">
+                    <div className="bg-slate-50 border border-slate-205 rounded-lg p-5 flex flex-col justify-between">
                       <div>
                         <span className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-1.5 block">
-                          Upload Signature Image
+                          Upload Custom Signature Scan
                         </span>
+
                         <div 
                           onDragEnter={handleSignatureDrag}
                           onDragOver={handleSignatureDrag}
                           onDragLeave={handleSignatureDrag}
                           onDrop={handleSignatureDrop}
                           onClick={() => fileInputRef.current?.click()}
-                          className={`border-2 border-dashed rounded-lg p-4 text-center transition-all cursor-pointer ${
+                          className={`border-2 border-dashed rounded-lg p-4 text-center transition-all cursor-pointer flex flex-col items-center justify-center ${
                             isDraggingFile 
                               ? 'border-[#0B5ED7] bg-blue-50' 
                               : 'border-slate-300 hover:border-slate-400 hover:bg-slate-100'
@@ -1269,9 +1159,9 @@ export default function App() {
                             className="hidden"
                             onChange={handSignatureFileChange}
                           />
-                          <Upload className="w-5 h-5 text-slate-400 mx-auto mb-1.5" />
+                          <Upload className="w-5 h-5 text-slate-450 mb-1.5" />
                           <p className="text-xs text-slate-500">
-                            Drag scan here or <span className="text-[#0B5ED7] font-semibold">browse</span>
+                            Drag scan here or <span className="text-[#0B5ED7] font-semibold">browse files</span>
                           </p>
                         </div>
                       </div>
@@ -1281,31 +1171,34 @@ export default function App() {
                           <div className="flex items-center space-x-2">
                             <img 
                               src={personalInfo.signatureImage} 
-                              alt="Signature" 
-                              className="h-9 max-w-[120px] object-contain border border-slate-100 rounded"
+                              alt="Signature upload" 
+                              className="h-9 max-w-[120px] object-contain border border-slate-100 p-0.5 rounded bg-slate-50"
                             />
                             <span className="text-[10px] font-bold text-green-700 flex items-center space-x-1">
                               <Check className="w-3 h-3 text-green-600" />
                               <span>Ready</span>
                             </span>
                           </div>
+                          
                           <button
                             onClick={clearSignatureImage}
                             className="bg-red-50 hover:bg-red-100 text-red-600 p-1.5 rounded transition-colors"
+                            title="Remove Signature"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
                       )}
                     </div>
+
                   </div>
                 </div>
 
-                {/* Next Button */}
                 <div className="flex justify-end border-t border-slate-150 pt-6 mt-8">
                   <button
                     onClick={handleNextStep}
                     className="flex items-center space-x-1.5 bg-[#0B5ED7] hover:bg-[#044dbd] text-white px-5 py-2.5 rounded-lg font-bold text-xs transition-all cursor-pointer"
+                    id="btn-goto-step1"
                   >
                     <span>Next: Professional Background</span>
                     <ChevronRight className="w-4 h-4" />
@@ -1337,18 +1230,22 @@ export default function App() {
 
                   <div className="flex flex-col">
                     <label className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-2">
-                      Education Details
+                      Highest Education Attained
                     </label>
-                    <input
-                      type="text"
-                      className="w-full px-3 py-2.5 bg-slate-50 border-2 border-slate-300 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all"
-                      placeholder="e.g. Bachelor of Education with Special Needs"
+                    <select
+                      className="w-full px-3 py-2 bg-slate-50 border-2 border-slate-300 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all bg-no-repeat"
                       value={professionalInfo.highestEducation}
                       onChange={(e) => setProfessionalInfo({ ...professionalInfo, highestEducation: e.target.value })}
-                    />
-                    <p className="text-[10px] text-amber-600 mt-1.5 leading-tight font-medium">
-                      This will appear in your application letter. Leave blank or write "N/A" if you don't want it shown.
-                    </p>
+                      id="select-education"
+                    >
+                      <option value="Doctorate / PhD">Doctorate / PhD</option>
+                      <option value="Master's Degree">Master's Degree</option>
+                      <option value="Bachelor's Degree">Bachelor's Degree</option>
+                      <option value="Advanced Diploma">Advanced Diploma</option>
+                      <option value="Ordinary Diploma">Ordinary Diploma</option>
+                      <option value="High School Certificate">High School Certificate</option>
+                      <option value="Other Certification">Professional Certification Only</option>
+                    </select>
                   </div>
 
                   <div className="flex flex-col">
@@ -1370,7 +1267,7 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="flex flex-col md:col-span-2">
+                  <div className="flex flex-col">
                     <label className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-1 flex items-center justify-between">
                       <span>Key Skills & Certifications (Optional)</span>
                       <span className="text-[10px] text-blue-600 font-bold normal-case font-sans">
@@ -1382,7 +1279,7 @@ export default function App() {
                     </p>
                     <input
                       type="text"
-                      className="w-full px-3 py-2.5 bg-slate-50 border-2 border-slate-300 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all"
+                      className="w-full px-3 py-2 bg-slate-50 border-2 border-slate-300 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all"
                       placeholder="e.g. React, Node.js, SQL, Team Management (comma separated)"
                       value={professionalInfo.keySkills}
                       onChange={(e) => {
@@ -1439,132 +1336,66 @@ export default function App() {
                 transition={{ duration: 0.25 }}
                 className="bg-white border border-slate-200 rounded-xl shadow-sm p-6 sm:p-10"
               >
-                {/* ─── SECTION A: HIRING COMPANY INFORMATION ─────── */}
-                <div className="border-b border-slate-100 pb-5 mb-6">
-                  <div className="flex items-center space-x-2">
-                    <div className="w-8 h-8 bg-blue-50 rounded-lg flex items-center justify-center">
-                      <Briefcase className="w-4 h-4 text-[#0B5ED7]" />
+                
+                {simulatedJobs.length > 0 && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 mb-8">
+                    <div className="flex items-center space-x-2 mb-3">
+                      <Sparkles className="w-4 h-4 text-[#198754]" />
+                      <h4 className="text-xs font-bold uppercase tracking-widest text-slate-800 font-sans">
+                        JobsReport.online Prefill API
+                      </h4>
                     </div>
-                    <div>
-                      <h2 className="font-sans font-bold text-lg text-slate-800">
-                        Hiring Company Information
-                      </h2>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Enter the employer's full address — each part on its own line for perfect letter formatting.
-                      </p>
+                    <p className="text-xs text-slate-500 mb-4 leading-relaxed">
+                      Click a job card to instantly auto-complete the target job details!
+                    </p>
+                    
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      {simulatedJobs.map((job, idx) => (
+                        <button
+                          key={idx}
+                          onClick={() => handleJobPrefillSimulate(idx)}
+                          className={`text-left p-3.5 rounded-lg border transition-all cursor-pointer flex flex-col justify-between min-h-[105px] ${
+                            selectedSimulatedJobIndex === idx
+                              ? 'bg-blue-50/50 border-[#0B5ED7] ring-1 ring-blue-100'
+                              : 'bg-white border-slate-200 hover:border-slate-350'
+                          }`}
+                        >
+                          <div>
+                            <span className="font-bold text-xs text-slate-800 line-clamp-1 block">{job.jobTitle}</span>
+                            <span className="text-[10px] font-semibold text-slate-400 block -mt-0.5">{job.companyName}</span>
+                          </div>
+                          
+                          <div className="flex items-center justify-between w-full mt-3">
+                            <span className="text-[8px] font-bold uppercase bg-emerald-50 text-[#198754] px-1.5 py-0.5 rounded border border-emerald-100">
+                              One-click Fill
+                            </span>
+                            {selectedSimulatedJobIndex === idx && (
+                              <span className="text-[9px] text-[#0B5ED7] font-bold flex items-center space-x-0.5">
+                                <CheckCircle className="w-3 h-3 fill-blue-100" />
+                                <span>Selected</span>
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      ))}
                     </div>
+                  </div>
+                )}
+
+                <div className="border-b border-slate-100 pb-5 mb-6 flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <h2 className="font-sans font-bold text-xl text-slate-800 flex items-center space-x-2">
+                      <FileText className="w-5 h-5 text-[#0B5ED7]" />
+                      <span>Target Job Information</span>
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Paste details of the position you want to target. The AI analyzes requirements to find matches.
+                    </p>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
                   
-                  {/* Company Name */}
-                  <div className="flex flex-col md:col-span-2">
-                    <label className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-2 flex items-center space-x-1">
-                      <span>Company / Employer Name</span>
-                      <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      className={`w-full px-3 py-2.5 bg-slate-50 border-2 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all ${
-                        formErrors.companyName ? 'border-red-400' : 'border-slate-300'
-                      }`}
-                      placeholder="e.g. CRDB Bank Plc"
-                      value={jobInfo.companyName}
-                      onChange={(e) => {
-                        setJobInfo({ ...jobInfo, companyName: e.target.value });
-                        if (formErrors.companyName) setFormErrors(prev => ({ ...prev, companyName: '' }));
-                      }}
-                    />
-                    {formErrors.companyName && <p className="text-xs font-medium text-red-500 mt-1.5">{formErrors.companyName}</p>}
-                  </div>
-
-                  {/* P.O. Box - Numbers Only */}
-                  <div className="flex flex-col">
-                    <label className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-2">
-                      P.O. Box
-                    </label>
-                    <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-slate-400 font-medium pointer-events-none">
-                        P.O. Box
-                      </span>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        className="w-full pl-[72px] pr-3 py-2.5 bg-slate-50 border-2 border-slate-300 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all"
-                        placeholder="e.g. 7234"
-                        value={companyPOBox}
-                        onChange={(e) => {
-                          const val = e.target.value.replace(/[^0-9]/g, '');
-                          setCompanyPOBox(val);
-                        }}
-                      />
-                    </div>
-                  </div>
-
-                  {/* District */}
-                  <div className="flex flex-col">
-                    <label className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-2">
-                      District / Area
-                    </label>
-                    <input
-                      type="text"
-                      className="w-full px-3 py-2.5 bg-slate-50 border-2 border-slate-300 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all"
-                      placeholder="e.g. Azikiwe Street, Kijitonyama"
-                      value={companyDistrict}
-                      onChange={(e) => setCompanyDistrict(e.target.value)}
-                    />
-                  </div>
-
-                  {/* Region / City */}
-                  <div className="flex flex-col">
-                    <label className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-2">
-                      City / Region
-                    </label>
-                    <input
-                      type="text"
-                      className="w-full px-3 py-2.5 bg-slate-50 border-2 border-slate-300 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all"
-                      placeholder="e.g. Dar es Salaam"
-                      value={companyRegion}
-                      onChange={(e) => setCompanyRegion(e.target.value)}
-                    />
-                  </div>
-
-                  {/* Country */}
-                  <div className="flex flex-col">
-                    <label className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-2">
-                      Country
-                    </label>
-                    <input
-                      type="text"
-                      className="w-full px-3 py-2.5 bg-slate-50 border-2 border-slate-300 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all"
-                      placeholder="e.g. Tanzania"
-                      value={companyCountry}
-                      onChange={(e) => setCompanyCountry(e.target.value)}
-                    />
-                  </div>
-                </div>
-
-                {/* ─── SECTION B: APPLYING JOB INFORMATION ──────── */}
-                <div className="border-b border-slate-100 pb-5 mb-6">
-                  <div className="flex items-center space-x-2">
-                    <div className="w-8 h-8 bg-emerald-50 rounded-lg flex items-center justify-center">
-                      <FileText className="w-4 h-4 text-[#198754]" />
-                    </div>
-                    <div>
-                      <h2 className="font-sans font-bold text-lg text-slate-800">
-                        Applying Job Information
-                      </h2>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Enter the position details you're targeting.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-4 mb-8">
-                  
-                  {/* Job Title */}
                   <div className="flex flex-col">
                     <label className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-2 flex items-center space-x-1">
                       <span>Target Job Title</span>
@@ -1572,7 +1403,7 @@ export default function App() {
                     </label>
                     <input
                       type="text"
-                      className={`w-full px-3 py-2.5 bg-slate-50 border-2 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all ${
+                      className={`w-full px-3 py-2 bg-slate-50 border-2 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all ${
                         formErrors.jobTitle ? 'border-red-400' : 'border-slate-300'
                       }`}
                       placeholder="e.g. Senior Systems Developer"
@@ -1581,44 +1412,59 @@ export default function App() {
                         setJobInfo({ ...jobInfo, jobTitle: e.target.value });
                         if (formErrors.jobTitle) setFormErrors(prev => ({ ...prev, jobTitle: '' }));
                       }}
+                      id="input-job-title"
                     />
                     {formErrors.jobTitle && <p className="text-xs font-medium text-red-500 mt-1.5">{formErrors.jobTitle}</p>}
                   </div>
 
-                </div>
-
-                {/* ─── SECTION C: JOB DESCRIPTION ────────────────── */}
-                <div className="border-b border-slate-100 pb-5 mb-6">
-                  <div className="flex items-center space-x-2">
-                    <div className="w-8 h-8 bg-amber-50 rounded-lg flex items-center justify-center">
-                      <Globe className="w-4 h-4 text-amber-600" />
-                    </div>
-                    <div>
-                      <h2 className="font-sans font-bold text-lg text-slate-800">
-                        Paste Job Details
-                      </h2>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Paste the job link to auto-extract, or paste the full job description manually.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-4 mb-8">
-                  
-                  {/* Job URL with AI Import */}
                   <div className="flex flex-col">
-                    <div className="flex justify-between items-center mb-2">
+                    <label className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-2 flex items-center space-x-1">
+                      <span>Company / Employer Name</span>
+                      <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      className={`w-full px-3 py-2 bg-slate-50 border-2 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all ${
+                        formErrors.companyName ? 'border-red-400' : 'border-slate-300'
+                      }`}
+                      placeholder="e.g. CRDB Bank Plc"
+                      value={jobInfo.companyName}
+                      onChange={(e) => {
+                        setJobInfo({ ...jobInfo, companyName: e.target.value });
+                        if (formErrors.companyName) setFormErrors(prev => ({ ...prev, companyName: '' }));
+                      }}
+                      id="input-company-name"
+                    />
+                    {formErrors.companyName && <p className="text-xs font-medium text-red-500 mt-1.5">{formErrors.companyName}</p>}
+                  </div>
+
+                  <div className="flex flex-col">
+                    <label className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-2">
+                      Company Address (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      className="w-full px-3 py-2 bg-slate-50 border-2 border-slate-300 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all"
+                      placeholder="e.g. P.O. Box 7234, Azikiwe Street, Dar es Salaam"
+                      value={jobInfo.companyAddress || ''}
+                      onChange={(e) => setJobInfo({ ...jobInfo, companyAddress: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="flex flex-col">
+                    <div className="flex justify-between items-center mb-1.5">
                       <label className="text-xs font-bold text-slate-800 uppercase tracking-widest">
-                        Paste Job Link (Auto-fill with AI)
+                        Listing Web URL (Optional)
                       </label>
-                      <span className="text-[10px] text-blue-600 font-bold normal-case">Read listing with AI! ⚡</span>
+                      <span className="text-[10px] text-blue-600 font-bold normal-case font-sans">
+                        Read listing with AI! ⚡
+                      </span>
                     </div>
 
                     <div className="flex gap-2">
                       <input
                         type="text"
-                        className="flex-1 px-3 py-2.5 bg-slate-50 border-2 border-slate-300 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all"
+                        className="flex-1 px-3 py-2 bg-slate-50 border-2 border-slate-300 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all"
                         placeholder="e.g. https://jobsreport.online/view/nmb-developer-2"
                         value={jobInfo.jobUrl || ''}
                         onChange={(e) => setJobInfo({ ...jobInfo, jobUrl: e.target.value })}
@@ -1627,11 +1473,12 @@ export default function App() {
                         type="button"
                         onClick={handleScrapeJobUrl}
                         disabled={isFetchingUrl}
-                        className={`px-4 py-2.5 rounded-md text-xs font-bold border flex items-center space-x-1.5 border-blue-200 cursor-pointer ${
+                        className={`px-3.5 py-2 rounded-md text-xs font-bold border flex items-center space-x-1 border-blue-200 cursor-pointer ${
                           isFetchingUrl
                             ? 'bg-slate-100 text-[#0B5ED7] border-slate-200 cursor-not-allowed'
                             : 'bg-blue-50 text-[#0B5ED7] hover:bg-blue-100'
                         }`}
+                        title="AI scans the webpage listing content to automatically populate company, title and description details!"
                       >
                         {isFetchingUrl ? (
                           <>
@@ -1647,57 +1494,51 @@ export default function App() {
                       </button>
                     </div>
                     {urlFetchError && (
-                      <p className="text-[11px] font-semibold text-rose-500 mt-1.5">{urlFetchError}</p>
+                      <p className="text-[11px] font-semibold text-rose-500 mt-1.5 leading-snug">{urlFetchError}</p>
                     )}
                   </div>
 
-                  {/* Separator */}
-                  <div className="flex items-center gap-3">
-                    <div className="flex-1 h-px bg-slate-200"></div>
-                    <span className="text-[10px] font-bold uppercase text-slate-400 tracking-widest">OR</span>
-                    <div className="flex-1 h-px bg-slate-200"></div>
-                  </div>
-
-                  {/* Full Job Description */}
-                  <div className="flex flex-col">
-                    <div className="flex justify-between items-center mb-2">
-                      <label className="text-xs font-bold text-slate-800 uppercase tracking-widest flex items-center space-x-1">
-                        <span>Paste Full Job Description</span>
-                        <span className="text-red-500">*</span>
-                      </label>
-                      <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">
-                        {jobInfo.jobDescription.length} characters
-                      </span>
-                    </div>
-                    
-                    <textarea
-                      rows={7}
-                      className={`w-full px-3 py-2.5 bg-slate-50 border-2 rounded-md text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all ${
-                        formErrors.jobDescription ? 'border-red-400' : 'border-slate-300'
-                      }`}
-                      placeholder="Paste the duties, roles, skills, and eligibility requirements listed in the advertisement..."
-                      value={jobInfo.jobDescription}
-                      onChange={(e) => {
-                        setJobInfo({ ...jobInfo, jobDescription: e.target.value });
-                        if (formErrors.jobDescription) setFormErrors(prev => ({ ...prev, jobDescription: '' }));
-                      }}
-                    />
-                    {formErrors.jobDescription && <p className="text-xs font-medium text-red-500 mt-1.5">{formErrors.jobDescription}</p>}
-                  </div>
                 </div>
 
-                {/* Navigation Buttons */}
-                <div className="flex items-center justify-between border-t border-slate-150 pt-6">
+                <div className="flex flex-col mb-6">
+                  <div className="flex justify-between items-center mb-2">
+                    <label className="text-xs font-bold text-slate-800 uppercase tracking-widest flex items-center space-x-1">
+                      <span>Full Job Description</span>
+                      <span className="text-red-500">*</span>
+                    </label>
+                    <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">
+                      {jobInfo.jobDescription.length} characters
+                    </span>
+                  </div>
+                  
+                  <textarea
+                    rows={6}
+                    className={`w-full px-3 py-2 bg-slate-50 border-2 rounded-md text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25 focus:border-[#0B5ED7] transition-all ${
+                      formErrors.jobDescription ? 'border-red-400' : 'border-slate-300'
+                    }`}
+                    placeholder="Paste the duties, roles, skills, and eligibility requirements listed in the advertisement..."
+                    value={jobInfo.jobDescription}
+                    onChange={(e) => {
+                      setJobInfo({ ...jobInfo, jobDescription: e.target.value });
+                      if (formErrors.jobDescription) setFormErrors(prev => ({ ...prev, jobDescription: '' }));
+                    }}
+                    id="input-job-description"
+                  />
+                  {formErrors.jobDescription && <p className="text-xs font-medium text-red-500 mt-1.5">{formErrors.jobDescription}</p>}
+                </div>
+
+                <div className="flex items-center justify-between border-t border-slate-150 pt-6 mt-8">
                   <button
                     onClick={handlePrevStep}
-                    className="px-4 py-2.5 border border-slate-200 rounded-lg text-xs font-semibold hover:bg-slate-100 transition-colors cursor-pointer"
+                    className="px-4 py-2 border border-slate-200 rounded-lg text-xs font-semibold hover:bg-slate-100 transition-colors cursor-pointer"
                   >
                     Back
                   </button>
 
                   <button
                     onClick={handleNextStep}
-                    className="flex items-center space-x-1.5 bg-[#0B5ED7] hover:bg-[#044dbd] text-white px-6 py-2.5 rounded-lg font-bold text-xs transition-all cursor-pointer"
+                    className="flex items-center space-x-1.5 bg-[#0B5ED7] hover:bg-[#044dbd] text-white px-5 py-2.5 rounded-lg font-bold text-xs transition-all cursor-pointer"
+                    id="btn-goto-step4"
                   >
                     <span>Next: Country Standards</span>
                     <ChevronRight className="w-4 h-4" />
@@ -1812,8 +1653,7 @@ export default function App() {
                   </p>
                   
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <button
-                      type="button"
+                    <button                      type="button"
                       onClick={() => setTargetLanguage('English')}
                       className={`p-4 border rounded-xl text-left transition-all flex items-center justify-between cursor-pointer ${
                         targetLanguage === 'English'
@@ -2025,11 +1865,8 @@ export default function App() {
                     jobDescription: '',
                     jobUrl: ''
                   });
-                  setCompanyPOBox('');
-                  setCompanyDistrict('');
-                  setCompanyRegion('');
-                  setCompanyCountry('Tanzania');
                   setGeneratedResult(null);
+                  setSelectedSimulatedJobIndex(null);
                   setActiveStep(0);
                 }
               }}
@@ -2114,11 +1951,6 @@ export default function App() {
                 <button
                   onClick={() => {
                     if (!isEditing) {
-                      // Strip comments when entering edit mode so user sees clean text
-                      setEditedApplication(stripComments(editedApplication));
-                      setEditedCover(stripComments(editedCover));
-                    } else {
-                      // When exiting, strip comments again to keep it clean
                       setEditedApplication(stripComments(editedApplication));
                       setEditedCover(stripComments(editedCover));
                     }
@@ -2129,9 +1961,10 @@ export default function App() {
                       ? 'bg-blue-50 border-blue-300 text-blue-700 hover:bg-blue-100' 
                       : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
                   }`}
+                  title={isEditing ? 'Toggle to document preview render image format' : 'Convert this text segment to a live rich document editor'}
                 >
                   {isEditing ? <Eye className="w-4 h-4 text-blue-600" /> : <Edit3 className="w-4 h-4 text-slate-500" />}
-                  <span className="hidden sm:inline">{isEditing ? 'Preview' : 'Quick Edit'}</span>
+                  <span className="hidden sm:inline">{isEditing ? 'Preview Sheet' : 'Quick Edit'}</span>
                 </button>
 
                 <button
@@ -2277,17 +2110,9 @@ export default function App() {
                   </button>
                   <button
                     onClick={() => {
-                      // Strip HTML comments from edited text before saving
-                      if (activeTab === 'application') {
-                        const cleaned = stripComments(editedApplication);
-                        setEditedApplication(cleaned);
-                      } else {
-                        const cleaned = stripComments(editedCover);
-                        setEditedCover(cleaned);
-                      }
                       setIsEditing(false);
-                      setSaveFeedback('Changes saved and preview rendered! ✓');
-                      setTimeout(() => setSaveFeedback(''), 4000);
+                      setSaveFeedback('Changes saved and preview rendered successfully! ✓');
+                      setTimeout(() => setSaveFeedback(''), 4500);
                     }}
                     className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-md font-bold cursor-pointer transition-colors"
                   >
@@ -2301,7 +2126,7 @@ export default function App() {
               
               {isEditing ? (
                 <textarea
-                  className="w-full max-w-[210mm] min-h-[297mm] bg-white text-slate-900 border-2 border-blue-300 rounded-lg p-8 focus:outline-none focus:border-[#0B5ED7] focus:ring-2 focus:ring-[#0B5ED7]/25 text-[15px] leading-[1.6] font-normal"
+                  className="w-full max-w-[210mm] min-h-[297mm] bg-white text-slate-800 border-2 border-slate-300 rounded-lg p-10 focus:outline-none focus:border-[#0B5ED7] focus:ring-2 focus:ring-[#0B5ED7]/25 font-mono text-xs leading-relaxed"
                   value={activeTab === 'application' ? editedApplication : editedCover}
                   onChange={(e) => {
                     if (activeTab === 'application') {
@@ -2310,11 +2135,7 @@ export default function App() {
                       setEditedCover(e.target.value);
                     }
                   }}
-                  placeholder="Edit your letter here..."
-                  style={{
-                    fontFamily: '"Inter", sans-serif',
-                    resize: 'vertical',
-                  }}
+                  placeholder="Direct document block editor details..."
                 />
               ) : (
                 <div 
@@ -2339,22 +2160,22 @@ export default function App() {
                           <div className="space-y-5">
                             <div className="flex justify-between items-start border-b border-slate-100 pb-4">
                               <div>
-                                <h1 className="font-display font-extrabold text-[15px] text-slate-950 leading-snug">
+                                <h1 className="font-display font-extrabold text-[26px] text-slate-950 leading-snug">
                                   {personalInfo.fullName}
                                 </h1>
-                                <p className="text-[13px] font-semibold text-slate-700 leading-tight">
+                                <p className="text-[20px] font-semibold text-slate-700 leading-tight">
                                   {professionalInfo.currentPosition}
                                 </p>
                               </div>
 
-                              <div className="text-right text-[13px] text-slate-700 space-y-0.5">
+                              <div className="text-right text-[18px] text-slate-700 space-y-0.5">
                                 <p className="font-semibold text-slate-800">{personalInfo.phone}</p>
                                 <p className="font-semibold text-slate-800">{personalInfo.email}</p>
                                 <p className="leading-snug max-w-[220px] text-slate-700">{personalInfo.address}</p>
                               </div>
                             </div>
 
-                            <div className="whitespace-pre-line text-slate-950 leading-[1.5] font-normal text-[13px] space-y-4">
+                            <div className="whitespace-pre-line text-slate-950 leading-[1.8] font-normal text-[20px] space-y-4">
                               {cleanTextFallback}
                             </div>
                           </div>
@@ -2364,42 +2185,42 @@ export default function App() {
                       if (activeStandard === 'East African Formal') {
                         return (
                           <div className="space-y-4">
-                            <div className="flex flex-col items-end text-right ml-auto max-w-[320px] text-[13px] text-slate-700 space-y-1 leading-tight">
-                              <h1 className="font-sans font-bold text-[15px] text-slate-950 leading-snug">
+                            <div className="flex flex-col items-end text-right ml-auto max-w-[320px] text-[18px] text-slate-700 space-y-1 leading-tight">
+                              <h1 className="font-sans font-bold text-[24px] text-slate-950 leading-snug">
                                 {personalInfo.fullName}
                               </h1>
                               {formatAddressLines(personalInfo.address).map((line, idx) => (
-                                <p key={idx} className="font-normal text-slate-800 text-[13px]">
+                                <p key={idx} className="font-normal text-slate-800 text-[18px]">
                                   {line}
                                 </p>
                               ))}
-                              <p className="font-normal text-slate-800 text-[13px] pt-2">
+                              <p className="font-normal text-slate-800 text-[18px] pt-2">
                                 {stripMarkdownAndHtml(parsed.date) || new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}
                               </p>
                             </div>
 
-                            <div className="text-left max-w-[320px] text-[13px] text-slate-800 space-y-0.5 leading-snug pt-3">
+                            <div className="text-left max-w-[320px] text-[18px] text-slate-800 space-y-0.5 leading-snug pt-3">
                               <div className="whitespace-pre-line">{stripMarkdownAndHtml(parsed.employer)}</div>
                             </div>
 
                             {parsed.subject && (
                               <div className="py-1">
-                                <p className="font-bold underline uppercase text-slate-950 text-[13px] text-center md:text-left leading-normal">
+                                <p className="font-bold underline uppercase text-slate-950 text-[18px] text-center md:text-left leading-normal">
                                   {stripMarkdownAndHtml(parsed.subject)}
                                 </p>
                               </div>
                             )}
 
-                            <div className="text-left text-[13px] font-semibold text-slate-900">
+                            <div className="text-left text-[20px] font-semibold text-slate-800">
                               {stripMarkdownAndHtml(parsed.salutation)}
                             </div>
 
-                            <div className="whitespace-pre-line text-slate-950 leading-[1.5] font-normal text-[13px] space-y-3 pt-0.5">
+                            <div className="whitespace-pre-line text-slate-950 leading-[1.8] font-normal text-[20px] space-y-3 pt-0.5">
                               {stripMarkdownAndHtml(parsed.body)}
                             </div>
 
-                            <div className="pt-1 text-left text-[13px]">
-                              <p className="font-semibold text-slate-900">{stripMarkdownAndHtml(parsed.closing)}</p>
+                            <div className="pt-1 text-left text-[18px]">
+                              <p className="font-semibold text-slate-800">{stripMarkdownAndHtml(parsed.closing)}</p>
                             </div>
                           </div>
                         );
@@ -2407,36 +2228,36 @@ export default function App() {
 
                       if (activeStandard === 'UK Professional') {
                         return (
-                          <div className="space-y-3 text-[13px]">
+                          <div className="space-y-3 text-[18px]">
                             <div className="flex justify-between items-center border-b border-slate-100 pb-3 mb-1">
                               <div>
-                                <h1 className="font-sans font-bold text-[15px] text-slate-950 tracking-tight">{personalInfo.fullName}</h1>
-                                <p className="text-[13px] text-slate-700 uppercase font-bold tracking-wider">{professionalInfo.currentPosition}</p>
+                                <h1 className="font-sans font-bold text-[24px] text-slate-950 tracking-tight">{personalInfo.fullName}</h1>
+                                <p className="text-[18px] text-slate-700 uppercase font-bold tracking-wider">{professionalInfo.currentPosition}</p>
                               </div>
-                              <div className="text-right text-[13px] text-slate-700 leading-tight">
+                              <div className="text-right text-[18px] text-slate-700 leading-tight">
                                 <p className="text-slate-800">{personalInfo.phone} | {personalInfo.email}</p>
                                 <p className="text-slate-700">{personalInfo.address}</p>
                               </div>
                             </div>
 
-                            <div className="text-left text-slate-700 text-[13px] uppercase font-bold tracking-widest pt-1">
+                            <div className="text-left text-slate-700 text-[18px] uppercase font-bold tracking-widest pt-1">
                               {stripMarkdownAndHtml(parsed.date)}
                             </div>
 
-                            <div className="text-left max-w-[320px] text-[13px] text-slate-800 leading-tight pt-0.5 whitespace-pre-line">
+                            <div className="text-left max-w-[320px] text-[18px] text-slate-800 leading-tight pt-0.5 whitespace-pre-line">
                               {stripMarkdownAndHtml(parsed.employer)}
                             </div>
 
-                            <div className="text-left font-semibold text-slate-900 text-[13px] pt-2">
+                            <div className="text-left font-semibold text-slate-800 text-[20px] pt-2">
                               {stripMarkdownAndHtml(parsed.salutation)}
                             </div>
 
-                            <div className="whitespace-pre-line text-slate-950 leading-[1.5] font-normal text-[13px] space-y-3 pt-0.5">
+                            <div className="whitespace-pre-line text-slate-950 leading-[1.8] font-normal text-[20px] space-y-3 pt-0.5">
                               {stripMarkdownAndHtml(parsed.body)}
                             </div>
 
                             <div className="pt-1 text-left">
-                              <p className="font-semibold text-slate-900 text-[13px]">{stripMarkdownAndHtml(parsed.closing)}</p>
+                              <p className="font-semibold text-slate-800 text-[18px]">{stripMarkdownAndHtml(parsed.closing)}</p>
                             </div>
                           </div>
                         );
@@ -2444,33 +2265,33 @@ export default function App() {
 
                       if (activeStandard === 'North American ATS') {
                         return (
-                          <div className="space-y-3 text-[13px] font-sans tracking-normal leading-relaxed text-slate-800">
+                          <div className="space-y-3 text-[18px] font-sans tracking-normal leading-relaxed text-slate-800">
                             <div className="border-b border-slate-200 pb-3 mb-1">
-                              <h1 className="font-sans font-extrabold text-[15px] text-slate-950 uppercase tracking-tight">{personalInfo.fullName}</h1>
-                              <p className="text-slate-700 font-bold text-[13px]">{professionalInfo.currentPosition}</p>
-                              <p className="text-slate-700 pt-1 text-[13px]">
+                              <h1 className="font-sans font-extrabold text-[24px] text-slate-950 uppercase tracking-tight">{personalInfo.fullName}</h1>
+                              <p className="text-slate-700 font-bold text-[18px]">{professionalInfo.currentPosition}</p>
+                              <p className="text-slate-700 pt-1 text-[18px]">
                                 {personalInfo.address} • {personalInfo.phone} • {personalInfo.email}
                               </p>
                             </div>
 
-                            <div className="text-left text-slate-700 text-[13px]">
+                            <div className="text-left text-slate-700 text-[18px]">
                               <p>{stripMarkdownAndHtml(parsed.date)}</p>
                             </div>
 
-                            <div className="text-left max-w-[320px] text-slate-800 leading-tight pt-0.5 whitespace-pre-line text-[13px]">
+                            <div className="text-left max-w-[320px] text-slate-800 leading-tight pt-0.5 whitespace-pre-line text-[18px]">
                               {stripMarkdownAndHtml(parsed.employer)}
                             </div>
 
-                            <div className="text-left font-bold text-slate-900 text-[13px] pt-1">
+                            <div className="text-left font-bold text-slate-900 text-[20px] pt-1">
                               {stripMarkdownAndHtml(parsed.salutation)}
                             </div>
 
-                            <div className="whitespace-pre-line text-slate-950 leading-[1.5] font-normal text-[13px] space-y-3 pt-0.5">
+                            <div className="whitespace-pre-line text-slate-950 leading-[1.8] font-normal text-[20px] space-y-3 pt-0.5">
                               {stripMarkdownAndHtml(parsed.body)}
                             </div>
 
                             <div className="pt-1 text-left">
-                              <p className="font-semibold text-slate-900 text-[13px]">{stripMarkdownAndHtml(parsed.closing)}</p>
+                              <p className="font-semibold text-slate-800 text-[18px]">{stripMarkdownAndHtml(parsed.closing)}</p>
                             </div>
                           </div>
                         );
@@ -2478,13 +2299,13 @@ export default function App() {
 
                       if (activeStandard === 'Gulf Professional') {
                         return (
-                          <div className="space-y-3 text-[13px] leading-snug">
+                          <div className="space-y-3 text-[18px] leading-snug">
                             <div className="flex justify-between items-start border-b-2 border-slate-900 pb-3 mb-1">
                               <div>
-                                <h1 className="font-sans font-extrabold text-[15px] text-slate-950 tracking-tight">{personalInfo.fullName}</h1>
-                                <p className="text-[13px] text-slate-700 uppercase font-semibold tracking-wider">{professionalInfo.currentPosition}</p>
+                                <h1 className="font-sans font-extrabold text-[24px] text-slate-950 tracking-tight">{personalInfo.fullName}</h1>
+                                <p className="text-[18px] text-slate-700 uppercase font-semibold tracking-wider">{professionalInfo.currentPosition}</p>
                               </div>
-                              <div className="text-right text-[13px] text-slate-700 leading-tight">
+                              <div className="text-right text-[18px] text-slate-700 leading-tight">
                                 <p className="font-medium text-slate-800">{personalInfo.phone}</p>
                                 <p className="font-medium text-slate-800">{personalInfo.email}</p>
                                 <p className="text-slate-700">{personalInfo.address}</p>
@@ -2492,102 +2313,102 @@ export default function App() {
                             </div>
 
                             <div className="flex justify-between items-end pt-1">
-                              <div className="text-left max-w-[320px] text-slate-800 leading-tight text-[13px] whitespace-pre-line">
+                              <div className="text-left max-w-[320px] text-slate-800 leading-tight text-[18px] whitespace-pre-line">
                                 {stripMarkdownAndHtml(parsed.employer)}
                               </div>
-                              <div className="text-right text-slate-700 text-[13px] font-bold">
+                              <div className="text-right text-slate-700 text-[18px] font-bold">
                                 {stripMarkdownAndHtml(parsed.date)}
                               </div>
                             </div>
 
                             {parsed.subject && (
-                              <div className="py-1 border-y border-slate-100 font-bold text-slate-950 text-[13px]">
+                              <div className="py-1 border-y border-slate-100 font-bold text-slate-950 text-[18px]">
                                 <p className="uppercase">{stripMarkdownAndHtml(parsed.subject)}</p>
                               </div>
                             )}
 
-                            <div className="text-left font-bold text-slate-900 text-[13px] pt-0.5">
+                            <div className="text-left font-bold text-slate-800 text-[20px] pt-0.5">
                               {stripMarkdownAndHtml(parsed.salutation)}
                             </div>
 
-                            <div className="whitespace-pre-line text-slate-950 leading-[1.5] font-normal text-[13px] space-y-3 pt-0.5">
+                            <div className="whitespace-pre-line text-slate-950 leading-[1.8] font-normal text-[20px] space-y-3 pt-0.5">
                               {stripMarkdownAndHtml(parsed.body)}
                             </div>
 
                             <div className="pt-1 text-left">
-                              <p className="font-semibold text-slate-900 text-[13px]">{stripMarkdownAndHtml(parsed.closing)}</p>
+                              <p className="font-semibold text-slate-800 text-[18px]">{stripMarkdownAndHtml(parsed.closing)}</p>
                             </div>
                           </div>
                         );
                       }
 
                       return (
-                        <div className="space-y-3 text-[13px] font-sans">
+                        <div className="space-y-3 text-[18px] font-sans">
                           <div className="flex justify-between items-start border-b border-slate-200 pb-3 mb-1">
                             <div>
-                              <h1 className="font-sans font-light text-[15px] text-slate-950 tracking-tight">{personalInfo.fullName}</h1>
-                              <p className="text-[13px] text-slate-600 font-mono">{professionalInfo.currentPosition}</p>
+                              <h1 className="font-sans font-light text-[26px] text-slate-950 tracking-tight">{personalInfo.fullName}</h1>
+                              <p className="text-[18px] text-slate-600 font-mono">{professionalInfo.currentPosition}</p>
                             </div>
-                            <div className="text-right text-[13px] text-slate-700 space-y-0.5 leading-tight">
+                            <div className="text-right text-[18px] text-slate-700 space-y-0.5 leading-tight">
                               <p className="text-slate-800">{personalInfo.phone} | {personalInfo.email}</p>
                               <p className="max-w-[180px] leading-tight ml-auto text-slate-700">{personalInfo.address}</p>
                             </div>
                           </div>
 
-                          <div className="text-left text-[13px] text-slate-700 font-semibold pt-1">
+                          <div className="text-left text-[18px] text-slate-700 font-semibold pt-1">
                             {stripMarkdownAndHtml(parsed.date)}
                           </div>
 
-                          <div className="text-left max-w-[320px] text-slate-800 leading-tight pt-0.5 whitespace-pre-line text-[13px]">
+                          <div className="text-left max-w-[320px] text-slate-800 leading-tight pt-0.5 whitespace-pre-line text-[18px]">
                             {stripMarkdownAndHtml(parsed.employer)}
                           </div>
 
-                          <div className="text-left font-semibold text-slate-900 text-[13px] pt-2">
+                          <div className="text-left font-semibold text-slate-800 text-[20px] pt-2">
                             {stripMarkdownAndHtml(parsed.salutation)}
                           </div>
 
-                          <div className="whitespace-pre-line text-slate-950 leading-[1.5] font-normal text-[13px] space-y-3 pt-0.5">
+                          <div className="whitespace-pre-line text-slate-950 leading-[1.8] font-normal text-[20px] space-y-3 pt-0.5">
                             {stripMarkdownAndHtml(parsed.body)}
                           </div>
 
                           <div className="pt-1 text-left">
-                            <p className="font-semibold text-slate-900 text-[13px]">{stripMarkdownAndHtml(parsed.closing)}</p>
+                            <p className="font-semibold text-slate-800 text-[18px]">{stripMarkdownAndHtml(parsed.closing)}</p>
                           </div>
                         </div>
                       );
                     })()}
                   </div>
 
-                  {/* BOTTOM SIGNATURE BLOCK - Compact */}
-                  <div className="pt-4 flex flex-col items-start space-y-0.5">
+                  {/* BOTTOM SIGNATURE BLOCK */}
+                  <div className="pt-6 flex flex-col items-start space-y-1">
                     {layoutConfig.signatureType === 'uploaded' && personalInfo.signatureImage ? (
                       <div className="relative py-0.5">
                         <img 
                           src={personalInfo.signatureImage} 
                           alt="Manual Signature Scan" 
-                          className="h-8 max-w-[120px] object-contain select-none"
+                          className="h-10 max-w-[140px] object-contain select-none"
                         />
                       </div>
                     ) : personalInfo.signatureText ? (
-                      <div className="py-0.5 select-none transform ml-1 relative">
-                        <span className={`font-signature text-2xl ${layoutConfig.signatureColor} ${layoutConfig.signatureSlant} inline-block`}>
+                      <div className="py-1 select-none transform ml-1 relative">
+                        <span className={`font-signature text-3xl ${layoutConfig.signatureColor} ${layoutConfig.signatureSlant} inline-block`}>
                           {personalInfo.signatureText}
                         </span>
                       </div>
                     ) : (
-                      <div className="w-24 h-4 border-b border-dashed border-slate-300 mt-1"></div>
+                      <div className="w-32 h-5 border-b border-dashed border-slate-300 mt-1"></div>
                     )}
 
-                    <div className="text-[13px] font-bold text-slate-950 tracking-tight leading-tight pt-0.5">
+                    <div className="text-[20px] font-bold text-slate-950 tracking-tight leading-tight pt-1">
                       {personalInfo.fullName}
                     </div>
                     {activeStandard === 'East African Formal' ? (
-                      <div className="text-[12px] text-slate-800 font-normal leading-tight mt-0.5 space-y-0">
+                      <div className="text-[18px] text-slate-800 font-normal leading-tight mt-0.5 space-y-0.5">
                         <p>Phone: {personalInfo.phone}</p>
                         <p>Email: {personalInfo.email}</p>
                       </div>
                     ) : (
-                      <div className="text-[12px] uppercase font-semibold tracking-wider text-slate-700">
+                      <div className="text-[16px] uppercase font-semibold tracking-wider text-slate-600">
                         Applicant Profile
                       </div>
                     )}
