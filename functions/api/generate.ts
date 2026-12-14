@@ -59,7 +59,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       year: 'numeric',
     });
     const isSwahili = data.targetLanguage === 'Swahili';
-    const MODEL = isSwahili ? 'llama-3.3-70b-versatile' : 'llama-3.1-8b-instant';
+    // Updated supported Groq models
+    const MODEL = isSwahili ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b';
 
     const applicantAddress = formatAddressLines(data.personalInfo?.address || '');
     const companyName = data.jobInfo?.companyName || '';
@@ -251,7 +252,7 @@ Replace [WRITE COVER LETTER BODY HERE]. Return COMPLETE template.`;
 
     // ─── Step 3: ATS Analysis ──────────────────────────
     const atsResult = await groq.chat.completions.create({
-      model: 'llama-3.1-8b-instant',
+      model: 'openai/gpt-oss-20b',
       messages: [
         { role: 'system', content: 'Return ONLY a JSON object. No other text.' },
         {
