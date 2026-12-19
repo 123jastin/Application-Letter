@@ -1,4 +1,3 @@
-
 import { PagesFunction } from '@cloudflare/workers-types';
 import { verifyUserPassword, signUserJwt, jsonResponse } from '../../../_lib/userAuth';
 
@@ -14,6 +13,12 @@ const USER_COLUMNS = `
 
 export const onRequestPost: PagesFunction<Env> = async (context) => {
   const { DB, USER_JWT_SECRET } = context.env;
+
+  // Fail fast with a clear message if the secret is missing.
+  if (!USER_JWT_SECRET) {
+    console.error('USER_JWT_SECRET is not set in Pages env');
+    return jsonResponse({ error: 'Server auth config error' }, 500);
+  }
 
   try {
     const body: any = await context.request.json();
@@ -48,7 +53,6 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       `).bind(email).first();
     } else {
       // ── Phone path: resolve via user_phones side table ──
-      // Try the normalized form, then also raw digits (in case stored differently).
       const phoneCandidates = buildPhoneCandidates(rawIdentifier);
       for (const candidate of phoneCandidates) {
         user = await DB.prepare(`
@@ -66,15 +70,37 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       return jsonResponse({ error: 'Invalid email or phone or password' }, 401);
     }
 
-    const ok = await verifyUserPassword(password, user.password_hash);
+    // ── Password verify: wrapped so a bad hash gives a clear error ──
+    let ok = false;
+    try {
+      ok = await verifyUserPassword(password, user.password_hash);
+    } catch (e: any) {
+      console.error('verifyUserPassword threw:', e);
+      return jsonResponse({
+        error: 'Login failed (password verify error)',
+        debug: String(e?.message || e),
+        hashPrefix: String(user.password_hash || '').slice(0, 12),
+        hashLength: String(user.password_hash || '').length,
+      }, 500);
+    }
     if (!ok) {
       return jsonResponse({ error: 'Invalid email or phone or password' }, 401);
     }
 
-    const token = await signUserJwt(
-      { sub: user.id, email: user.email, role: user.role || 'user' },
-      USER_JWT_SECRET
-    );
+    // ── Sign JWT: wrapped so a crypto error gives a clear message ──
+    let token: string;
+    try {
+      token = await signUserJwt(
+        { sub: user.id, email: user.email, role: user.role || 'user' },
+        USER_JWT_SECRET
+      );
+    } catch (e: any) {
+      console.error('signUserJwt threw:', e);
+      return jsonResponse({
+        error: 'Login failed (JWT sign error)',
+        debug: String(e?.message || e),
+      }, 500);
+    }
 
     // Best-effort: include phone in response if available (doesn't break old clients).
     let phoneOnUser: string | null = null;
@@ -94,7 +120,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         name: user.name,
         username: user.username || null,
         email: user.email,
-        phone: phoneOnUser,                    // ← new, additive only
+        phone: phoneOnUser,
         profile_image_url: user.profile_image_url || '',
         cover_image_url: user.cover_image_url || '',
         bio: user.bio || '',
@@ -110,9 +136,14 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         created_at: user.created_at,
       },
     });
-  } catch (err) {
+  } catch (err: any) {
     console.error('User login error:', err);
-    return jsonResponse({ error: 'Login failed' }, 500);
+    // Surface the real error while debugging.
+    return jsonResponse({
+      error: 'Login failed',
+      debug: String(err?.message || err || ''),
+      stack: String(err?.stack || '').split('\n').slice(0, 3).join(' | '),
+    }, 500);
   }
 };
 
@@ -128,7 +159,6 @@ export const onRequestOptions: PagesFunction = async () =>
 
 // ── Phone helpers ─────────────────────────────────────────────
 
-/** Keep digits and a single leading '+'; drop spaces, dashes, parens. */
 function normalizePhone(input: string): string {
   const trimmed = input.trim();
   const hasPlus = trimmed.startsWith('+');
@@ -137,13 +167,6 @@ function normalizePhone(input: string): string {
   return (hasPlus ? '+' : '') + digits;
 }
 
-/**
- * Produce plausible stored forms so login matches however the phone was saved:
- * - as typed/normalized: "+255712345678"
- * - digits without '+':  "255712345678"
- * - last 9 digits (local TZ form): "712345678"
- *   (also try last 10 for other countries)
- */
 function buildPhoneCandidates(raw: string): string[] {
   const normalized = normalizePhone(raw);
   const digits = normalized.replace(/\D/g, '');
