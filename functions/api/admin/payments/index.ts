@@ -1,6 +1,6 @@
 import { PagesFunction } from '@cloudflare/workers-types';
-import { getUserFromRequest, jsonResponse } from '../../../../_lib/userAuth';
-import { PaymentsEnv, corsHeaders, mapPaymentRow, requireAdminUser } from '../../../../_lib/adminPayments';
+import { getUserFromRequest, jsonResponse } from '../../../_lib/userAuth';
+import { PaymentsEnv, corsHeaders, mapPaymentRow, requireAdminUser } from '../../../_lib/adminPayments';
 
 const ALLOWED_STATUSES = new Set(['PENDING', 'APPROVED', 'REJECTED', 'ALL']);
 
