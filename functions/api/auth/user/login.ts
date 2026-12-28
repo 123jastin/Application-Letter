@@ -1,8 +1,20 @@
-
 import { PagesFunction } from '@cloudflare/workers-types';
 import { verifyUserPassword, signUserJwt, jsonResponse } from '../../../_lib/userAuth';
 
-type Env = { DB: D1Database; USER_JWT_SECRET: string };
+type Env = {
+  DB: D1Database;
+  USER_JWT_SECRET: string;
+  ADMIN_PHONES?: string;
+  ADMIN_EMAILS?: string;
+};
+
+const ADMIN_ROLES = new Set([
+  'admin',
+  'superadmin',
+  'super_admin',
+  'platform_admin',
+  'owner',
+]);
 
 // Same profile columns as before — never touch these.
 const USER_COLUMNS = `
@@ -11,6 +23,42 @@ const USER_COLUMNS = `
   u.bio, u.headline, u.work, u.education, u.location, u.website, u.linkedin_url,
   u.country, u.role, u.is_verified, u.created_at
 `;
+
+function isAdminUser(
+  role: string | null | undefined,
+  phone: string | null | undefined,
+  email: string | null | undefined,
+  env: Env
+): boolean {
+  const normalizedRole = String(role || 'user').trim().toLowerCase();
+  if (ADMIN_ROLES.has(normalizedRole)) return true;
+
+  if (phone && env.ADMIN_PHONES) {
+    const userDigits = phone.replace(/\D/g, '');
+    const allowed = env.ADMIN_PHONES.split(',')
+      .map((p) => p.replace(/\D/g, ''))
+      .filter(Boolean);
+    if (
+      allowed.some(
+        (a) =>
+          userDigits === a ||
+          (userDigits.length >= 9 && a.length >= 9 && userDigits.slice(-9) === a.slice(-9))
+      )
+    ) {
+      return true;
+    }
+  }
+
+  if (email && env.ADMIN_EMAILS) {
+    const normalizedEmail = email.trim().toLowerCase();
+    const allowed = env.ADMIN_EMAILS.split(',')
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+    if (allowed.includes(normalizedEmail)) return true;
+  }
+
+  return false;
+}
 
 export const onRequestPost: PagesFunction<Env> = async (context) => {
   const { DB, USER_JWT_SECRET } = context.env;
@@ -34,7 +82,6 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       return jsonResponse({ error: 'Email or phone and password are required' }, 400);
     }
 
-    // Detect: has "@" → email. Otherwise → phone (strip spaces/dashes/+).
     const looksLikeEmail = rawIdentifier.includes('@');
     const email = looksLikeEmail ? rawIdentifier.toLowerCase() : null;
     const phone = looksLikeEmail ? null : normalizePhone(rawIdentifier);
@@ -46,14 +93,12 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     let user: any = null;
 
     if (email) {
-      // ── Email path: identical to before ──
       user = await DB.prepare(`
         SELECT ${USER_COLUMNS}
         FROM users u
         WHERE lower(u.email) = ?
       `).bind(email).first();
     } else {
-      // ── Phone path: resolve via user_phones side table ──
       const phoneCandidates = buildPhoneCandidates(rawIdentifier);
       for (const candidate of phoneCandidates) {
         user = await DB.prepare(`
@@ -71,39 +116,19 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       return jsonResponse({ error: 'Invalid email or phone or password' }, 401);
     }
 
-    // ── Password verify: wrapped so a bad hash gives a clear error ──
+    // Password verify (log details on server only)
     let ok = false;
     try {
       ok = await verifyUserPassword(password, user.password_hash);
     } catch (e: any) {
       console.error('verifyUserPassword threw:', e);
-      return jsonResponse({
-        error: 'Login failed (password verify error)',
-        debug: String(e?.message || e),
-        hashPrefix: String(user.password_hash || '').slice(0, 12),
-        hashLength: String(user.password_hash || '').length,
-      }, 500);
+      return jsonResponse({ error: 'Login failed (password verify error)' }, 500);
     }
     if (!ok) {
       return jsonResponse({ error: 'Invalid email or phone or password' }, 401);
     }
 
-    // ── Sign JWT: wrapped so a crypto error gives a clear message ──
-    let token: string;
-    try {
-      token = await signUserJwt(
-        { sub: user.id, email: user.email, role: user.role || 'user' },
-        USER_JWT_SECRET
-      );
-    } catch (e: any) {
-      console.error('signUserJwt threw:', e);
-      return jsonResponse({
-        error: 'Login failed (JWT sign error)',
-        debug: String(e?.message || e),
-      }, 500);
-    }
-
-    // Best-effort: include phone in response if available (doesn't break old clients).
+    // Best-effort phone lookup before signing token so admin role resolves consistently.
     let phoneOnUser: string | null = null;
     try {
       const row: any = await DB.prepare(
@@ -112,6 +137,22 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       phoneOnUser = row?.phone ?? null;
     } catch {
       // user_phones may not exist yet in some environments — ignore.
+    }
+
+    const dbRole = String(user.role || 'user').trim() || 'user';
+    const isAdmin = isAdminUser(dbRole, phoneOnUser, user.email, context.env);
+    const effectiveRole = isAdmin && dbRole.toLowerCase() === 'user' ? 'admin' : dbRole;
+
+    // Sign JWT (include role and isAdmin claims)
+    let token: string;
+    try {
+      token = await signUserJwt(
+        { sub: user.id, email: user.email, role: effectiveRole, isAdmin },
+        USER_JWT_SECRET
+      );
+    } catch (e: any) {
+      console.error('signUserJwt threw:', e);
+      return jsonResponse({ error: 'Login failed (JWT sign error)' }, 500);
     }
 
     return jsonResponse({
@@ -126,25 +167,21 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         cover_image_url: user.cover_image_url || '',
         bio: user.bio || '',
         headline: user.headline || '',
-        work: user.work || '',                 // ← CRITICAL, unchanged
+        work: user.work || '',
         education: user.education || '',
         location: user.location || '',
         website: user.website || '',
         linkedin_url: user.linkedin_url || '',
         country: user.country || 'TZ',
-        role: user.role || 'user',
+        role: effectiveRole,
+        isAdmin,
         is_verified: user.is_verified || 0,
         created_at: user.created_at,
       },
     });
   } catch (err: any) {
     console.error('User login error:', err);
-    // Surface the real error while debugging.
-    return jsonResponse({
-      error: 'Login failed',
-      debug: String(err?.message || err || ''),
-      stack: String(err?.stack || '').split('\n').slice(0, 3).join(' | '),
-    }, 500);
+    return jsonResponse({ error: 'Login failed' }, 500);
   }
 };
 
