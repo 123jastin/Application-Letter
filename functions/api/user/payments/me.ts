@@ -1,6 +1,6 @@
 import { PagesFunction } from '@cloudflare/workers-types';
-import { getUserFromRequest, jsonResponse } from '../../../../_lib/userAuth';
-import { PaymentsEnv, corsHeaders, mapPaymentRow } from '../../../../_lib/adminPayments';
+import { getUserFromRequest, jsonResponse } from '../../../_lib/userAuth';
+import { PaymentsEnv, corsHeaders, mapPaymentRow } from '../../../_lib/adminPayments';
 
 export const onRequestGet: PagesFunction<PaymentsEnv> = async (context) => {
   const { DB, USER_JWT_SECRET } = context.env;
