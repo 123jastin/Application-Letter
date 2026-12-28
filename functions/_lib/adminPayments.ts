@@ -1,3 +1,4 @@
+
 export type PaymentsEnv = {
   DB: D1Database;
   USER_JWT_SECRET: string;
