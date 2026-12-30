@@ -1,6 +1,7 @@
 import { PagesFunction } from '@cloudflare/workers-types';
 import { getUserFromRequest, jsonResponse } from '../../../../_lib/userAuth';
 import { PaymentsEnv, corsHeaders, mapPaymentRow, requireAdminUser } from '../../../../_lib/adminPayments';
+import { applyDelta, ensureWallet } from '../../../../_lib/wallet';
 
 export const onRequestPost: PagesFunction<PaymentsEnv> = async (context) => {
   const { DB, USER_JWT_SECRET } = context.env;
@@ -48,33 +49,29 @@ export const onRequestPost: PagesFunction<PaymentsEnv> = async (context) => {
       `SELECT * FROM payment_requests WHERE id = ? LIMIT 1`
     ).bind(paymentId).first();
 
-    const txId = `tx_pay_${paymentId}`;
     const amountTsh = Number(payment.amount_tsh);
     const description = `Halotel Top-Up Approved (${payment.payer_name})`;
 
-    // 2. Credit the user's wallet and log the transaction atomically.
-    //    - balance_after_tsh computed via subquery reading the row just written
-    //      by the first statement in the same batch (atomic).
-    //    - type must match the CHECK constraint: 'topup' | 'deduct' | 'refund'.
+    // 2. Credit the user's wallet via the canonical helper.
+    //    applyDelta:
+    //      - ensures the user_wallets row exists
+    //      - atomically increments balance_tsh
+    //      - inserts the ledger row with correct balance_after_tsh
+    //      - returns { balance, txId }
     try {
-      await DB.batch([
-        DB.prepare(`
-          INSERT INTO wallets (user_id, balance_tsh, updated_at)
-          VALUES (?, ?, ?)
-          ON CONFLICT(user_id) DO UPDATE SET
-            balance_tsh = balance_tsh + excluded.balance_tsh,
-            updated_at = excluded.updated_at
-        `).bind(payment.user_id, amountTsh, nowIso),
-        DB.prepare(`
-          INSERT INTO wallet_transactions
-            (id, user_id, type, amount_tsh, balance_after_tsh, description, created_at)
-          VALUES (
-            ?, ?, 'topup', ?,
-            (SELECT balance_tsh FROM wallets WHERE user_id = ?),
-            ?, ?
-          )
-        `).bind(txId, payment.user_id, amountTsh, payment.user_id, description, nowIso),
-      ]);
+      const result = await applyDelta(DB, payment.user_id, amountTsh, {
+        type: 'topup',
+        description,
+        reference: paymentId,
+      });
+
+      return jsonResponse({
+        success: true,
+        message: 'Payment approved and wallet updated.',
+        payment: mapPaymentRow(payment),
+        userNewBalanceTsh: Number(result.balance ?? 0),
+        transactionId: result.txId,
+      });
     } catch (walletErr: any) {
       // Revert status so admin can retry cleanly.
       await DB.prepare(`
@@ -88,22 +85,10 @@ export const onRequestPost: PagesFunction<PaymentsEnv> = async (context) => {
         {
           error: 'Failed to approve payment',
           debug: walletErr?.message ?? String(walletErr),
-          hint: 'Compare INSERT column list with: PRAGMA table_info(wallet_transactions);',
         },
         500
       );
     }
-
-    const walletRow: any = await DB.prepare(
-      `SELECT balance_tsh FROM wallets WHERE user_id = ? LIMIT 1`
-    ).bind(payment.user_id).first();
-
-    return jsonResponse({
-      success: true,
-      message: 'Payment approved and wallet updated.',
-      payment: mapPaymentRow(payment),
-      userNewBalanceTsh: Number(walletRow?.balance_tsh ?? 0),
-    });
   } catch (err: any) {
     console.error('Admin approve payment error:', err);
     return jsonResponse(
