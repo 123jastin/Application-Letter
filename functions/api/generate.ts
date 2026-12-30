@@ -9,6 +9,13 @@ type Env = {
 
 const MODEL = 'openai/gpt-oss-120b';
 
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Max-Age': '86400',
+};
+
 type ApplicantInfo = {
   fullName?: string;
   address?: string;
@@ -43,6 +50,16 @@ type RequestData = {
 // 1. GENERAL HELPERS
 // ─────────────────────────────────────────────
 
+function jsonResponse(
+  data: unknown,
+  status = 200
+): Response {
+  return Response.json(data, {
+    status,
+    headers: CORS_HEADERS,
+  });
+}
+
 function safeString(
   value: unknown,
   fallback = ''
@@ -57,8 +74,14 @@ function safeString(
 
 function getRegionalStandard(country: string): string {
   if (
-    ['Tanzania', 'Kenya', 'Uganda', 'Rwanda', 'Zambia', 'Malawi']
-      .includes(country)
+    [
+      'Tanzania',
+      'Kenya',
+      'Uganda',
+      'Rwanda',
+      'Zambia',
+      'Malawi',
+    ].includes(country)
   ) {
     return 'East African Formal';
   }
@@ -109,8 +132,20 @@ function cleanGeneratedBody(text: string): string {
     .replace(/```(?:text|markdown)?/gi, '')
     .replace(/```/g, '')
     .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/^\s*(?:BODY|LETTER BODY|MWILI WA BARUA)\s*:\s*/i, '')
+    .replace(
+      /^\s*(?:BODY|LETTER BODY|MWILI WA BARUA)\s*:\s*/i,
+      ''
+    )
+    .replace(/^\s*(?:Application Letter|Cover Letter)\s*:?\s*/i, '')
     .trim();
+}
+
+function countWords(text: string): number {
+  return text
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .length;
 }
 
 function normalizeStringArray(value: unknown): string[] {
@@ -138,6 +173,17 @@ function normalizeATS(data: any) {
   };
 }
 
+function isSwahiliLanguage(language: string): boolean {
+  const normalized = language.trim().toLowerCase();
+
+  return (
+    normalized === 'swahili' ||
+    normalized === 'kiswahili' ||
+    normalized.includes('swahili') ||
+    normalized.includes('kiswahili')
+  );
+}
+
 // ─────────────────────────────────────────────
 // 2. FIXED LETTER TEMPLATES
 // ─────────────────────────────────────────────
@@ -153,10 +199,9 @@ function buildApplicationLetter(
   jobTitle: string,
   body: string
 ): string {
-  const contactLine = [
-    phone,
-    email,
-  ].filter(Boolean).join(' | ');
+  const contactLine = [phone, email]
+    .filter(Boolean)
+    .join(' | ');
 
   const subject = isSwahili
     ? `YAH: MAOMBI YA NAFASI YA ${jobTitle.toUpperCase()}`
@@ -241,46 +286,161 @@ ${fullName}`;
 }
 
 // ─────────────────────────────────────────────
-// 3. AI GENERATION FUNCTION
+// 3. AI GENERATION WITH EMPTY/SHORT RESPONSE
+//    PROTECTION AND ONE AUTOMATIC RETRY
 // ─────────────────────────────────────────────
 
 async function generateBody(
   groq: Groq,
   systemPrompt: string,
   userPrompt: string,
-  maxTokens: number
+  maxTokens: number,
+  minimumWords: number,
+  documentName: string
 ): Promise<string> {
-  const response = await groq.chat.completions.create({
-    model: MODEL,
 
-    messages: [
-      {
-        role: 'system',
-        content: systemPrompt,
-      },
-      {
-        role: 'user',
-        content: userPrompt,
-      },
-    ],
+  let lastProblem = 'No usable response was returned.';
 
-    temperature: 0.35,
-    max_tokens: maxTokens,
-  });
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const retryInstruction = attempt === 2
+        ? `
+IMPORTANT: Your previous response was empty or too short.
 
-  const body = cleanGeneratedBody(
-    response.choices[0]?.message?.content || ''
-  );
+Generate the COMPLETE document now.
 
-  if (!body) {
-    throw new Error('AI returned an empty letter body.');
+Requirements:
+- Write at least ${minimumWords} meaningful words.
+- Follow all instructions in the system prompt.
+- Include all necessary paragraphs.
+- Do not return an introduction alone.
+- Do not explain your process.
+- Return the finished document body only.
+`
+        : '';
+
+      const response = await groq.chat.completions.create({
+        model: MODEL,
+
+        messages: [
+          {
+            role: 'system',
+            content: systemPrompt,
+          },
+          {
+            role: 'user',
+            content: `${userPrompt}
+
+${retryInstruction}`,
+          },
+        ],
+
+        temperature: 0.35,
+        max_tokens: attempt === 2
+          ? Math.max(maxTokens, 2500)
+          : maxTokens,
+      });
+
+      const choice = response.choices?.[0];
+
+      const rawContent =
+        typeof choice?.message?.content === 'string'
+          ? choice.message.content
+          : '';
+
+      const body = cleanGeneratedBody(rawContent);
+      const words = countWords(body);
+
+      console.log(`${documentName} generation attempt ${attempt}:`, {
+        wordCount: words,
+        finishReason: choice?.finish_reason,
+        hasContent: Boolean(body),
+      });
+
+      if (body && words >= minimumWords) {
+        return body;
+      }
+
+      lastProblem = !body
+        ? 'The AI returned an empty response.'
+        : `The AI returned only ${words} words; at least ${minimumWords} were required.`;
+
+    } catch (error: any) {
+      console.error(
+        `${documentName} generation attempt ${attempt} failed:`,
+        error
+      );
+
+      lastProblem = error?.message ||
+        'The AI generation request failed.';
+    }
   }
 
-  return body;
+  throw new Error(
+    `${documentName} could not be generated completely after one retry. ${lastProblem}`
+  );
 }
 
 // ─────────────────────────────────────────────
-// 4. SWAHILI PREMIUM WRITING STANDARD
+// 4. SHARED OCCUPATIONAL KNOWLEDGE RULES
+// ─────────────────────────────────────────────
+
+const OCCUPATIONAL_KNOWLEDGE_RULES = `
+IMPORTANT: HANDLING MISSING OR INCOMPLETE JOB INFORMATION
+
+The job description may be detailed, incomplete, weak, or completely missing.
+
+Do not allow limited job information to produce an empty,
+generic, or extremely short application letter.
+
+1. If a job title is supplied but no job description is provided,
+   use your general occupational knowledge to understand the position.
+
+2. Identify common duties, responsibilities, professional skills
+   and relevant knowledge normally associated with that occupation.
+
+3. Use these occupational expectations to tailor the application
+   to the actual position.
+
+4. If the supplied job description contains only a few words,
+   interpret the available information and supplement it with
+   reasonable, commonly recognised responsibilities for that job.
+
+5. If the job description is weak or poorly written,
+   improve its meaning without changing the actual job.
+
+6. Never invent special requirements, employer policies,
+   salary details, working hours or company-specific duties.
+
+7. Do not present general occupational expectations as confirmed
+   requirements specifically stated by the employer.
+
+8. Use occupational knowledge to explain what the job involves
+   and why relevant applicant qualifications may be useful.
+
+9. Never invent applicant qualifications, certificates,
+   employment history, years of experience or achievements.
+
+10. If the applicant has not supplied enough professional
+    information, write honestly and focus on the information
+    that is available.
+
+11. A job title alone is sufficient to create a meaningful
+    application letter when the occupation can reasonably
+    be identified.
+
+12. Never return a two-line or three-line application letter.
+
+13. The final letter must have meaningful paragraphs,
+    a clear introduction, relevant professional information,
+    and a proper conclusion.
+
+The purpose is to intelligently fill gaps about the JOB,
+not to invent facts about the APPLICANT.
+`;
+
+// ─────────────────────────────────────────────
+// 5. SWAHILI PREMIUM APPLICATION PROMPT
 // ─────────────────────────────────────────────
 
 const SWAHILI_APPLICATION_PROMPT = `
@@ -291,18 +451,18 @@ Andika MWILI wa barua ya maombi ya kazi pekee.
 
 UBORA WA LUGHA:
 
-1. Tumia Kiswahili sanifu, fasaha, cha asili na kinachoeleweka vizuri Tanzania.
+1. Tumia Kiswahili sanifu, fasaha, cha asili na kinachoeleweka Tanzania.
 2. Tumia mtindo wa barua rasmi zinazowasilishwa serikalini,
    katika mashirika, kampuni binafsi na taasisi za kimataifa.
 3. Tumia lugha ya heshima, kujiamini na unyenyekevu.
 4. Hakikisha sarufi, tahajia, alama za uandishi na ujenzi wa sentensi ni sahihi.
 5. Epuka tafsiri za moja kwa moja kutoka Kiingereza.
-6. Epuka lugha ya mitaani, maneno yasiyo rasmi na kujisifia kupita kiasi.
+6. Epuka lugha ya mitaani na kujisifia kupita kiasi.
 7. Tumia istilahi zinazofaa taaluma na nafasi inayoombwa.
 8. Epuka kurudia maneno, hoja na sentensi.
 9. Usilazimishe misemo ileile katika kila barua.
-10. Andika kwa mtiririko wa kawaida unaofanana na barua iliyoandikwa
-    na mtaalamu mwenye uzoefu.
+10. Andika kwa mtiririko wa kawaida unaofanana na barua
+    iliyoandikwa na mtaalamu mwenye uzoefu.
 
 MPANGILIO:
 
@@ -314,7 +474,7 @@ Tumia utangulizi wa heshima unaolingana na muktadha.
 
 AYA YA PILI:
 Eleza elimu, uzoefu na ujuzi unaohusiana na nafasi.
-Unganisha sifa hizo na mahitaji ya kazi.
+Unganisha sifa hizo na majukumu ya kazi.
 Chagua taarifa muhimu badala ya kutaja kila kitu bila mpangilio.
 
 AYA YA TATU:
@@ -333,11 +493,12 @@ KULINGANISHA NA MWOMBAJI:
 - Kwa mwenye elimu ya msingi au sekondari, tumia lugha inayolingana
   na sifa zake bila kupunguza hadhi yake.
 - Usidai mwombaji ana uzoefu ambao hajautaja.
+- Ikiwa uzoefu haujatajwa, usibuni idadi ya miaka.
 
 USAHIHI WA TAARIFA:
 
 - Usibuni elimu, vyeti, uzoefu, miaka ya kazi au mafanikio.
-- Usibuni taasisi, majukumu au tarehe.
+- Usibuni taasisi, majukumu ya zamani au tarehe.
 - Usidai CV au vyeti vimeambatanishwa bila uthibitisho.
 - Usitumie taarifa ambazo mwombaji hajatoa.
 - Usibadilishe majina ya taasisi na nafasi za kazi.
@@ -361,21 +522,26 @@ USIFANYE:
   ya taaluma, taasisi au programu.
 - Usiongeze kichwa, salamu, anwani, tarehe au sahihi.
 
+${OCCUPATIONAL_KNOWLEDGE_RULES}
+
+Urefu wa mwili wa barua uwe angalau maneno 120.
+Andika aya kamili zenye maudhui, si sentensi chache zisizotosha.
+
 RUDISHA MWILI WA BARUA PEKEE.
 Usitumie Markdown wala maelezo ya ziada.
 
 LENGO:
-Barua iwe tayari kuwasilishwa kwa mwajiri Tanzania bila
-kuhitaji kuandikwa upya.
+Barua iwe tayari kuwasilishwa kwa mwajiri Tanzania baada ya
+mwombaji kuhakiki taarifa zake.
 `;
 
 // ─────────────────────────────────────────────
-// 5. ENGLISH PREMIUM WRITING STANDARD
+// 6. ENGLISH PREMIUM APPLICATION PROMPT
 // ─────────────────────────────────────────────
 
 const ENGLISH_APPLICATION_PROMPT = `
 You are a senior professional business-letter writer and editor
-specialising in premium job application letters.
+specialising in high-quality job application letters.
 
 Write ONLY the BODY of a professional job application letter.
 
@@ -426,14 +592,15 @@ PERSONALISATION:
 - For fresh graduates, emphasise education, relevant skills,
   academic preparation and willingness to learn.
 - Do not make inexperienced applicants sound like experienced professionals.
+- If experience is not supplied, do not invent it.
 
 FACTUAL ACCURACY:
 
 - Never invent qualifications, employment history or achievements.
-- Never invent institutions, dates or professional responsibilities.
+- Never invent institutions, dates or previous responsibilities.
 - Never exaggerate abilities.
 - Never claim supporting documents are attached unless confirmed.
-- Use only the information supplied.
+- Use only the applicant information supplied.
 
 AVOID OVERUSED EXPRESSIONS:
 
@@ -445,6 +612,11 @@ Do not repeatedly use:
 
 These expressions are not completely prohibited,
 but must not be overused.
+
+${OCCUPATIONAL_KNOWLEDGE_RULES}
+
+The letter body must contain at least 120 words.
+Write complete, meaningful paragraphs rather than a few sentences.
 
 OUTPUT:
 
@@ -460,7 +632,7 @@ edited business application letter.
 `;
 
 // ─────────────────────────────────────────────
-// 6. SWAHILI AND ENGLISH COVER LETTER PROMPTS
+// 7. COVER LETTER PROMPTS
 // ─────────────────────────────────────────────
 
 const SWAHILI_COVER_PROMPT = `
@@ -472,7 +644,7 @@ Andika MWILI wa barua ya kuambatana pekee.
 KANUNI:
 
 1. Tumia Kiswahili fasaha, cha asili na cha kitaalamu.
-2. Andika aya 2 hadi 3.
+2. Andika aya 2 hadi 3 zenye maudhui muhimu.
 3. Eleza kwa nini mwombaji anafaa kwa nafasi husika.
 4. Unganisha sifa, elimu na ujuzi na mahitaji ya mwajiri.
 5. Eleza thamani ambayo mwombaji anaweza kuleta.
@@ -481,6 +653,12 @@ KANUNI:
 8. Usidai nyaraka zimeambatanishwa bila uthibitisho.
 9. Epuka kujisifia kupita kiasi.
 10. Usitumie tafsiri za moja kwa moja kutoka Kiingereza.
+11. Ikiwa maelezo ya kazi ni machache, tumia uelewa wa jumla
+    wa taaluma husika ili kuandika barua inayolingana na nafasi.
+12. Usibuni masharti maalumu ya mwajiri.
+13. Usibuni sifa za mwombaji ambazo hazijatolewa.
+
+Urefu wa mwili wa barua uwe angalau maneno 100.
 
 RUDISHA MWILI PEKEE bila Markdown au maelezo ya ziada.
 `;
@@ -501,6 +679,13 @@ Write ONLY the body of a high-quality professional cover letter.
 9. Never invent qualifications, achievements or experience.
 10. Do not exaggerate professional abilities.
 11. Only mention attachments when confirmed.
+12. If the job description is missing or incomplete, use
+    general occupational knowledge to understand the position
+    and produce a relevant cover letter.
+13. Do not invent employer-specific requirements.
+14. Do not invent applicant qualifications.
+
+The cover letter body must contain at least 100 words.
 
 Return ONLY the finished cover-letter body.
 Do not include the applicant's name, address, date, subject,
@@ -509,7 +694,7 @@ Do not include Markdown or explanations.
 `;
 
 // ─────────────────────────────────────────────
-// 7. MAIN CLOUDFLARE API
+// 8. MAIN CLOUDFLARE API
 // ─────────────────────────────────────────────
 
 export const onRequestPost: PagesFunction<Env> = async (context) => {
@@ -517,19 +702,31 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const { GROQ_API_KEY } = context.env;
 
     if (!GROQ_API_KEY) {
-      return Response.json(
-        { error: 'GROQ_API_KEY not set' },
-        { status: 500 }
+      return jsonResponse(
+        { error: 'GROQ_API_KEY not set.' },
+        500
       );
     }
 
-    const data = await context.request.json() as RequestData;
+    let data: RequestData;
+
+    try {
+      data = await context.request.json() as RequestData;
+    } catch {
+      return jsonResponse(
+        { error: 'Invalid request. Please provide valid JSON.' },
+        400
+      );
+    }
 
     const groq = new Groq({
       apiKey: GROQ_API_KEY,
     });
 
-    // Applicant information
+    // ─────────────────────────────────────────
+    // APPLICANT INFORMATION
+    // ─────────────────────────────────────────
+
     const fullName = safeString(
       data.personalInfo?.fullName,
       'Candidate'
@@ -542,7 +739,10 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const phone = safeString(data.personalInfo?.phone);
     const email = safeString(data.personalInfo?.email);
 
-    // Employer information
+    // ─────────────────────────────────────────
+    // EMPLOYER AND JOB INFORMATION
+    // ─────────────────────────────────────────
+
     const companyName = safeString(
       data.jobInfo?.companyName,
       'the organisation'
@@ -566,7 +766,10 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       data.jobInfo?.jobDescription
     );
 
-    // Professional information
+    // ─────────────────────────────────────────
+    // PROFESSIONAL INFORMATION
+    // ─────────────────────────────────────────
+
     const education = safeString(
       data.professionalInfo?.highestEducation,
       'Not specified'
@@ -574,7 +777,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
     const experience = safeString(
       data.professionalInfo?.yearsOfExperience,
-      '0'
+      'Not specified'
     );
 
     const skills = safeString(
@@ -582,21 +785,26 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       'Not specified'
     );
 
-    // Language and country
+    // ─────────────────────────────────────────
+    // LANGUAGE AND COUNTRY
+    // ─────────────────────────────────────────
+
     const targetLanguage = safeString(
       data.targetLanguage,
       'English'
     );
 
-    const isSwahili =
-      targetLanguage.toLowerCase() === 'swahili';
+    const isSwahili = isSwahiliLanguage(targetLanguage);
 
     const country = safeString(
       data.targetCountry,
       'Tanzania'
     );
 
-    // Attachment verification
+    // ─────────────────────────────────────────
+    // ATTACHMENT VERIFICATION
+    // ─────────────────────────────────────────
+
     const attachments = Array.isArray(data.attachments)
       ? data.attachments
           .map(item =>
@@ -608,7 +816,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       : [];
 
     const hasAttachments =
-      data.hasAttachments === true || attachments.length > 0;
+      data.hasAttachments === true ||
+      attachments.length > 0;
 
     const attachmentInformation = hasAttachments
       ? `Confirmed attachments: ${
@@ -618,7 +827,10 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         }`
       : 'No attachments confirmed. Do not claim documents are attached.';
 
-    // Tanzania local date
+    // ─────────────────────────────────────────
+    // LOCAL DATE
+    // ─────────────────────────────────────────
+
     const today = new Intl.DateTimeFormat('en-GB', {
       day: 'numeric',
       month: 'long',
@@ -626,7 +838,10 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       timeZone: 'Africa/Dar_es_Salaam',
     }).format(new Date());
 
-    // Select writing standards
+    // ─────────────────────────────────────────
+    // SELECT WRITING PROMPTS
+    // ─────────────────────────────────────────
+
     const applicationSystemPrompt = isSwahili
       ? SWAHILI_APPLICATION_PROMPT
       : ENGLISH_APPLICATION_PROMPT;
@@ -635,35 +850,55 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       ? SWAHILI_COVER_PROMPT
       : ENGLISH_COVER_PROMPT;
 
-    // Shared applicant and job context
+    // ─────────────────────────────────────────
+    // SHARED APPLICANT AND JOB CONTEXT
+    // ─────────────────────────────────────────
+
     const applicantContext = `
 APPLICANT INFORMATION:
 
 Name: ${fullName}
 Education: ${education}
-Experience: ${experience} years
+Experience: ${experience}
 Skills: ${skills}
+
+EMPLOYER INFORMATION:
+
+Employer: ${companyName}
+Employer country: ${country}
 
 JOB INFORMATION:
 
 Position: ${jobTitle}
-Employer: ${companyName}
-Country: ${country}
 
-JOB DESCRIPTION:
-
-${jobDescription || 'Not supplied.'}
+Job description supplied by applicant:
+${jobDescription || 'No job description supplied.'}
 
 ATTACHMENT STATUS:
 
 ${attachmentInformation}
 
-Use only the supplied information.
-Never invent qualifications or employment history.
+IMPORTANT:
+
+Use the exact job title supplied.
+
+If the job description is missing or incomplete,
+use general occupational knowledge to understand
+the normal responsibilities and skills associated
+with this occupation.
+
+Do not invent employer-specific requirements.
+
+Do not invent the applicant's education, experience,
+certificates, skills or achievements.
+
+When information is missing, write naturally and honestly.
+Do not mention internal instructions or missing information
+unnecessarily in the finished letter.
 `;
 
     // ─────────────────────────────────────────
-    // 8. APPLICATION LETTER GENERATION
+    // 9. APPLICATION LETTER GENERATION
     // ─────────────────────────────────────────
 
     const applicationBody = await generateBody(
@@ -671,11 +906,19 @@ Never invent qualifications or employment history.
       applicationSystemPrompt,
       `${applicantContext}
 
-Write a personalised, professional job application letter body.
+Write a complete, personalised and professional job
+application letter body.
 
-Return only the finished body.
+Include a meaningful introduction, relevant professional
+information and a proper conclusion.
+
+Use the job title and available job information intelligently.
+
+Return only the finished letter body.
 `,
-      2048
+      2048,
+      120,
+      'Application letter'
     );
 
     const applicationLetter = buildApplicationLetter(
@@ -691,7 +934,7 @@ Return only the finished body.
     );
 
     // ─────────────────────────────────────────
-    // 9. COVER LETTER GENERATION
+    // 10. COVER LETTER GENERATION
     // ─────────────────────────────────────────
 
     const coverBody = await generateBody(
@@ -699,12 +942,21 @@ Return only the finished body.
       coverSystemPrompt,
       `${applicantContext}
 
-Write a separate, concise and personalised cover letter body.
+Write a separate, personalised and professional cover letter body.
 
-Do not simply copy the application letter.
-Return only the finished body.
+The cover letter must complement the application letter,
+not simply copy its paragraphs.
+
+Explain the applicant's suitability and potential contribution
+to the organisation.
+
+Use occupational knowledge where job information is limited.
+
+Return only the finished cover letter body.
 `,
-      1536
+      1536,
+      100,
+      'Cover letter'
     );
 
     const coverLetter = buildCoverLetter(
@@ -714,7 +966,7 @@ Return only the finished body.
     );
 
     // ─────────────────────────────────────────
-    // 10. ATS ANALYSIS
+    // 11. ATS ANALYSIS
     // ─────────────────────────────────────────
 
     let atsAnalysis = {
@@ -735,8 +987,8 @@ Return only the finished body.
             content: `
 You are a professional ATS evaluator.
 
-Compare the applicant's actual qualifications against the
-actual requirements of the job.
+Compare the applicant's actual qualifications against
+the available information about the job.
 
 Return ONLY a valid JSON object with:
 
@@ -754,17 +1006,19 @@ RULES:
 2. Do not assign a default or assumed score.
 3. Evaluate education, experience and relevant skills.
 4. Include only supported matching skills.
-5. Missing skills must represent important job requirements
-   not demonstrated by the applicant.
-6. Do not assume that an undocumented skill is definitely absent.
-7. Give practical recommendations.
-8. Suggest specific CV improvements.
-9. Never invent qualifications or achievements.
-10. If the job description is missing, explain the limitation
-    through recommendations and use a cautious assessment.
-11. Score must be an integer from 0 to 100.
-12. Keep the arrays concise and relevant.
-13. Return JSON only.
+5. Do not assume an undocumented skill is definitely absent.
+6. Give practical recommendations.
+7. Suggest specific CV improvements.
+8. Never invent qualifications or achievements.
+9. If the job description is missing, use the job title
+   to understand common occupational expectations.
+10. Do not present general occupational expectations
+    as confirmed employer-specific requirements.
+11. If the job title is also unclear, explain the limitation
+    through recommendations.
+12. Score must be an integer from 0 to 100.
+13. Keep arrays concise and relevant.
+14. Return JSON only.
 `
           },
           {
@@ -789,8 +1043,9 @@ RULES:
     } catch (atsError) {
       console.error('ATS analysis failed:', atsError);
 
-      // Do not fail successfully generated letters
-      // because the optional ATS request failed.
+      // ATS is optional. Do not fail generated letters
+      // because the ATS request failed.
+
       atsAnalysis = {
         matchScore: 0,
         matchingSkills: [],
@@ -803,10 +1058,10 @@ RULES:
     }
 
     // ─────────────────────────────────────────
-    // 11. EXISTING FRONTEND RESPONSE STRUCTURE
+    // 12. EXISTING FRONTEND RESPONSE STRUCTURE
     // ─────────────────────────────────────────
 
-    return Response.json({
+    return jsonResponse({
       id: `letter-${Date.now()}`,
 
       createdAt: new Date().toISOString(),
@@ -825,29 +1080,23 @@ RULES:
   } catch (error: any) {
     console.error('Letter generation error:', error);
 
-    return Response.json(
+    return jsonResponse(
       {
-        error: error?.message || 'Letter generation failed.',
+        error: error?.message ||
+          'Letter generation failed. Please try again.',
       },
-      {
-        status: 500,
-      }
+      500
     );
   }
 };
 
 // ─────────────────────────────────────────────
-// 12. CORS PREFLIGHT
+// 13. CORS PREFLIGHT
 // ─────────────────────────────────────────────
 
 export const onRequestOptions: PagesFunction<Env> = async () => {
   return new Response(null, {
     status: 204,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
-      'Access-Control-Max-Age': '86400',
-    },
+    headers: CORS_HEADERS,
   });
 };
