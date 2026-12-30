@@ -67,12 +67,26 @@ export const onRequestPost: PagesFunction<PaymentsEnv> = async (context) => {
 
     if (!user) return jsonResponse({ error: 'User not found' }, 404);
 
-    // Look up the user's primary phone in user_phones.
-    const phoneRow: any = await DB.prepare(
-      `SELECT phone FROM user_phones WHERE user_id = ? ORDER BY is_primary DESC, created_at ASC LIMIT 1`
-    )
-      .bind(user.id)
-      .first();
+    // FIX: Look up the user's phone defensively. `user_phones` schema may not
+    // have is_primary/created_at — fall back to a plain SELECT so we don't 500.
+    let phoneRow: any = null;
+    try {
+      phoneRow = await DB.prepare(
+        `SELECT phone FROM user_phones WHERE user_id = ? ORDER BY is_primary DESC, created_at ASC LIMIT 1`
+      )
+        .bind(user.id)
+        .first();
+    } catch {
+      try {
+        phoneRow = await DB.prepare(
+          `SELECT phone FROM user_phones WHERE user_id = ? LIMIT 1`
+        )
+          .bind(user.id)
+          .first();
+      } catch {
+        phoneRow = null;
+      }
+    }
 
     const userFullName = String(user.name ?? '').trim();
     const userMobile = String(phoneRow?.phone ?? '').trim();
@@ -138,9 +152,16 @@ export const onRequestPost: PagesFunction<PaymentsEnv> = async (context) => {
       message: 'Payment request submitted. Awaiting admin approval.',
       payment: created ? mapPaymentRow(created) : null,
     });
-  } catch (err) {
+  } catch (err: any) {
+    // FIX: surface the real error so we can diagnose 500s from curl.
     console.error('Submit payment error:', err);
-    return jsonResponse({ error: 'Failed to submit payment request' }, 500);
+    return jsonResponse(
+      {
+        error: 'Failed to submit payment request',
+        debug: err?.message ?? String(err),
+      },
+      500
+    );
   }
 };
 
