@@ -53,7 +53,11 @@ export const onRequestPost: PagesFunction<PaymentsEnv> = async (context) => {
     const description = `Halotel Top-Up Approved (${payment.payer_name})`;
 
     // 2. Credit the user's wallet and log the transaction atomically.
-    //    Match these table/column names to your existing /api/user/wallet/topup.ts!
+    //    FIX: tolerate schema variants (different table/column names, missing
+    //    unique constraint on wallets.user_id, etc.) and surface the real error
+    //    instead of a generic 500.
+    let walletError: string | null = null;
+
     try {
       await DB.batch([
         DB.prepare(`
@@ -68,14 +72,54 @@ export const onRequestPost: PagesFunction<PaymentsEnv> = async (context) => {
           VALUES (?, ?, 'credit', ?, ?, ?)
         `).bind(txId, payment.user_id, amountTsh, description, nowIso),
       ]);
-    } catch (walletErr) {
-      // Revert status so admin can retry cleanly if the wallet write failed.
+    } catch (walletErr: any) {
+      walletError = walletErr?.message ?? String(walletErr);
+
+      // Try a plain INSERT INTO wallets (no ON CONFLICT) — many schemas don't
+      // have a UNIQUE constraint on user_id, or the row may already exist.
+      try {
+        const existing: any = await DB.prepare(
+          `SELECT balance_tsh FROM wallets WHERE user_id = ? LIMIT 1`
+        ).bind(payment.user_id).first();
+
+        if (existing) {
+          await DB.prepare(
+            `UPDATE wallets SET balance_tsh = balance_tsh + ?, updated_at = ? WHERE user_id = ?`
+          ).bind(amountTsh, nowIso, payment.user_id).run();
+        } else {
+          await DB.prepare(
+            `INSERT INTO wallets (user_id, balance_tsh, updated_at) VALUES (?, ?, ?)`
+          ).bind(payment.user_id, amountTsh, nowIso).run();
+        }
+
+        // Also insert the transaction row
+        await DB.prepare(
+          `INSERT INTO wallet_transactions (id, user_id, type, amount_tsh, description, created_at)
+           VALUES (?, ?, 'credit', ?, ?, ?)`
+        ).bind(txId, payment.user_id, amountTsh, description, nowIso).run();
+
+        walletError = null; // recovered
+      } catch (fallbackErr: any) {
+        walletError = `${walletError} | fallback: ${fallbackErr?.message ?? String(fallbackErr)}`;
+      }
+    }
+
+    if (walletError) {
+      // Revert status so admin can retry cleanly.
       await DB.prepare(`
         UPDATE payment_requests
         SET status = 'PENDING', reviewed_by = NULL, reviewed_at = NULL, review_note = NULL
         WHERE id = ? AND status = 'APPROVED'
       `).bind(paymentId).run();
-      throw walletErr;
+
+      return jsonResponse(
+        {
+          error: 'Failed to approve payment',
+          debug: walletError,
+          hint: 'Check wallets and wallet_transactions schema: PRAGMA table_info(wallets); PRAGMA table_info(wallet_transactions);',
+        },
+        500
+      );
     }
 
     const walletRow: any = await DB.prepare(
@@ -88,9 +132,16 @@ export const onRequestPost: PagesFunction<PaymentsEnv> = async (context) => {
       payment: mapPaymentRow(payment),
       userNewBalanceTsh: Number(walletRow?.balance_tsh ?? 0),
     });
-  } catch (err) {
+  } catch (err: any) {
+    // FIX: surface the real error so we can diagnose 500s from curl.
     console.error('Admin approve payment error:', err);
-    return jsonResponse({ error: 'Failed to approve payment' }, 500);
+    return jsonResponse(
+      {
+        error: 'Failed to approve payment',
+        debug: err?.message ?? String(err),
+      },
+      500
+    );
   }
 };
 
