@@ -53,8 +53,9 @@ export const onRequestPost: PagesFunction<PaymentsEnv> = async (context) => {
     const description = `Halotel Top-Up Approved (${payment.payer_name})`;
 
     // 2. Credit the user's wallet and log the transaction atomically.
-    //    balance_after_tsh is computed via a subquery that reads the row
-    //    just written by the first statement in the same batch.
+    //    - balance_after_tsh computed via subquery reading the row just written
+    //      by the first statement in the same batch (atomic).
+    //    - type must match the CHECK constraint: 'topup' | 'deduct' | 'refund'.
     try {
       await DB.batch([
         DB.prepare(`
@@ -68,7 +69,7 @@ export const onRequestPost: PagesFunction<PaymentsEnv> = async (context) => {
           INSERT INTO wallet_transactions
             (id, user_id, type, amount_tsh, balance_after_tsh, description, created_at)
           VALUES (
-            ?, ?, 'credit', ?,
+            ?, ?, 'topup', ?,
             (SELECT balance_tsh FROM wallets WHERE user_id = ?),
             ?, ?
           )
