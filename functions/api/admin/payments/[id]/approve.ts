@@ -53,11 +53,8 @@ export const onRequestPost: PagesFunction<PaymentsEnv> = async (context) => {
     const description = `Halotel Top-Up Approved (${payment.payer_name})`;
 
     // 2. Credit the user's wallet and log the transaction atomically.
-    //    FIX: tolerate schema variants (different table/column names, missing
-    //    unique constraint on wallets.user_id, etc.) and surface the real error
-    //    instead of a generic 500.
-    let walletError: string | null = null;
-
+    //    balance_after_tsh is computed via a subquery that reads the row
+    //    just written by the first statement in the same batch.
     try {
       await DB.batch([
         DB.prepare(`
@@ -68,43 +65,16 @@ export const onRequestPost: PagesFunction<PaymentsEnv> = async (context) => {
             updated_at = excluded.updated_at
         `).bind(payment.user_id, amountTsh, nowIso),
         DB.prepare(`
-          INSERT INTO wallet_transactions (id, user_id, type, amount_tsh, description, created_at)
-          VALUES (?, ?, 'credit', ?, ?, ?)
-        `).bind(txId, payment.user_id, amountTsh, description, nowIso),
+          INSERT INTO wallet_transactions
+            (id, user_id, type, amount_tsh, balance_after_tsh, description, created_at)
+          VALUES (
+            ?, ?, 'credit', ?,
+            (SELECT balance_tsh FROM wallets WHERE user_id = ?),
+            ?, ?
+          )
+        `).bind(txId, payment.user_id, amountTsh, payment.user_id, description, nowIso),
       ]);
     } catch (walletErr: any) {
-      walletError = walletErr?.message ?? String(walletErr);
-
-      // Try a plain INSERT INTO wallets (no ON CONFLICT) — many schemas don't
-      // have a UNIQUE constraint on user_id, or the row may already exist.
-      try {
-        const existing: any = await DB.prepare(
-          `SELECT balance_tsh FROM wallets WHERE user_id = ? LIMIT 1`
-        ).bind(payment.user_id).first();
-
-        if (existing) {
-          await DB.prepare(
-            `UPDATE wallets SET balance_tsh = balance_tsh + ?, updated_at = ? WHERE user_id = ?`
-          ).bind(amountTsh, nowIso, payment.user_id).run();
-        } else {
-          await DB.prepare(
-            `INSERT INTO wallets (user_id, balance_tsh, updated_at) VALUES (?, ?, ?)`
-          ).bind(payment.user_id, amountTsh, nowIso).run();
-        }
-
-        // Also insert the transaction row
-        await DB.prepare(
-          `INSERT INTO wallet_transactions (id, user_id, type, amount_tsh, description, created_at)
-           VALUES (?, ?, 'credit', ?, ?, ?)`
-        ).bind(txId, payment.user_id, amountTsh, description, nowIso).run();
-
-        walletError = null; // recovered
-      } catch (fallbackErr: any) {
-        walletError = `${walletError} | fallback: ${fallbackErr?.message ?? String(fallbackErr)}`;
-      }
-    }
-
-    if (walletError) {
       // Revert status so admin can retry cleanly.
       await DB.prepare(`
         UPDATE payment_requests
@@ -112,11 +82,12 @@ export const onRequestPost: PagesFunction<PaymentsEnv> = async (context) => {
         WHERE id = ? AND status = 'APPROVED'
       `).bind(paymentId).run();
 
+      console.error('Admin approve wallet credit error:', walletErr);
       return jsonResponse(
         {
           error: 'Failed to approve payment',
-          debug: walletError,
-          hint: 'Check wallets and wallet_transactions schema: PRAGMA table_info(wallets); PRAGMA table_info(wallet_transactions);',
+          debug: walletErr?.message ?? String(walletErr),
+          hint: 'Compare INSERT column list with: PRAGMA table_info(wallet_transactions);',
         },
         500
       );
@@ -133,7 +104,6 @@ export const onRequestPost: PagesFunction<PaymentsEnv> = async (context) => {
       userNewBalanceTsh: Number(walletRow?.balance_tsh ?? 0),
     });
   } catch (err: any) {
-    // FIX: surface the real error so we can diagnose 500s from curl.
     console.error('Admin approve payment error:', err);
     return jsonResponse(
       {
